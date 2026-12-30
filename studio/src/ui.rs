@@ -127,10 +127,14 @@ fn child(ui: &mut Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug, l: 
 pub fn style(ctx: &Context) {
     egui_extras::install_image_loaders(ctx);
     let mut f = FontDefinitions::default();
-    let dir = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("Fonts");
+    #[cfg(windows)]
+    let (dir, fonts) = (PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("Fonts"), [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", semi()), ("consola.ttf", FontFamily::Monospace)]);
+    // macOS: Verdana has Vietnamese; Andale Mono for code
+    #[cfg(not(windows))]
+    let (dir, fonts) = (PathBuf::from("/System/Library/Fonts/Supplemental"), [("Verdana.ttf", FontFamily::Proportional), ("Verdana Bold.ttf", semi()), ("Andale Mono.ttf", FontFamily::Monospace)]);
     let rest = f.families[&FontFamily::Proportional].clone();
     f.families.insert(semi(), rest);
-    for (file, to) in [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", semi()), ("consola.ttf", FontFamily::Monospace)] {
+    for (file, to) in fonts {
         if let Ok(b) = fs::read(dir.join(file)) { f.font_data.insert(file.into(), Arc::new(FontData::from_owned(b))); f.families.get_mut(&to).unwrap().insert(0, file.into()); }
     }
     ctx.set_fonts(f);
