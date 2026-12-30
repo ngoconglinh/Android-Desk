@@ -1,6 +1,7 @@
 //! "droiddesk mcp": MCP qua stdin/stdout, mỗi dòng một JSON. Mỗi công cụ chạy lại đúng lệnh cùng tên của droiddesk.exe.
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::{fs, thread};
@@ -72,7 +73,11 @@ fn base64(b: &[u8]) -> String {
 fn call(name: &str, a: &Value) -> Result<Vec<Value>, String> {
     let args = line(name, a)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let r = Command::new(exe).args(args).stdin(Stdio::null()).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?; // CREATE_NO_WINDOW
+    let mut c = Command::new(exe);
+    c.args(args).stdin(Stdio::null());
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let r = c.output().map_err(|e| e.to_string())?;
     let (out, err) = (String::from_utf8_lossy(&r.stdout).trim_end().to_owned(), String::from_utf8_lossy(&r.stderr).trim_end().to_owned());
     let both = [out.as_str(), err.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
     if !r.status.success() { return Err(if both.is_empty() { format!("exit code {}", r.status.code().unwrap_or(-1)) } else { both }); }

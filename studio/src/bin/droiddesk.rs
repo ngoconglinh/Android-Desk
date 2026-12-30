@@ -9,12 +9,14 @@ mod mcp;
 
 use serde_json::{Value, json};
 use std::ffi::OsStr;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
 const HELP: &str = "droiddesk <lệnh> <máy> ...      máy: số hay tên trong 'list'
@@ -177,8 +179,12 @@ impl Droid {
     fn called(&self, name: &str) -> Option<u32> { self.devices().into_iter().find(|(_, d)| d["name"].as_str().is_some_and(|x| x.to_lowercase() == name.to_lowercase())).map(|d| d.0) }
     fn open_panel(&self) -> Res {
         // qua explorer: bảng không nằm trong job của terminal, nên terminal đóng thì các máy vẫn chạy
-        let exe = self.conf["panel"].as_str().map(PathBuf::from).filter(|p| p.is_file()).unwrap_or_else(|| self.here.join("DroidDesk Studio.exe"));
-        Command::new("explorer").arg(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
+        let exe = self.conf["panel"].as_str().map(PathBuf::from).filter(|p| p.exists()).unwrap_or_else(|| self.here.join(if cfg!(windows) { "DroidDesk Studio.exe" } else { "DroidDesk Studio.app" }));
+        #[cfg(windows)]
+        let r = Command::new("explorer").arg(exe).spawn();
+        #[cfg(not(windows))]
+        let r = Command::new("open").arg(exe).spawn();
+        r.map(|_| ()).map_err(|e| e.to_string())
     }
     /// Nhắc bảng, mở nó nếu cần, đến khi devices.json đúng như mong đợi
     fn until<T>(&self, secs: u64, what: Value, done: impl Fn(&Droid) -> Res<Option<T>>) -> Res<T> {
@@ -262,14 +268,12 @@ impl Droid {
     }
     fn setup(&self) -> Res {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        // giữ nguyên các %BIẾN% trong PATH; dòng cuối để Windows báo cho các chương trình là môi trường đã đổi
-        let ps = r"$ErrorActionPreference='Stop'; $k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true)
-$p=[string]$k.GetValue('Path','','DoNotExpandEnvironmentNames'); $d=$env:DROIDDESK_DIR
-if(($p -split ';' | % { $_.TrimEnd('\') }) -notcontains $d){ $k.SetValue('Path',(@($p.TrimEnd(';'),$d) | ? { $_ }) -join ';',$(if($p){$k.GetValueKind('Path')}else{'ExpandString'})); [Environment]::SetEnvironmentVariable('DROIDDESK_DIR',$null,'User') }";
-        let r = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", ps]).env("DROIDDESK_DIR", &self.here).output().map_err(|e| e.to_string())?;
-        if !r.status.success() { return Err(format!("không sửa được PATH: {}", String::from_utf8_lossy(&r.stderr).trim())); }
+        #[cfg(windows)]
+        self.add_to_path()?;
+        #[cfg(not(windows))]
+        self.add_to_path_unix()?;
         println!("PATH: {}", self.here.display());
-        let home = PathBuf::from(std::env::var_os("USERPROFILE").ok_or("không biết thư mục người dùng")?);
+        let home = PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or("không biết thư mục người dùng")?);
         for d in [".agents", ".claude"] {
             if d == ".claude" && !home.join(d).is_dir() { continue; }
             let f = home.join(d).join("skills").join("droiddesk").join("SKILL.md");
@@ -277,6 +281,26 @@ if(($p -split ';' | % { $_.TrimEnd('\') }) -notcontains $d){ $k.SetValue('Path',
             println!("Skill: {}", f.display());
         }
         println!("Xong. Mở terminal hay phiên AI mới để dùng.");
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    fn add_to_path_unix(&self) -> Res {
+        let f = PathBuf::from(std::env::var_os("HOME").ok_or("không biết thư mục người dùng")?).join(".zprofile");
+        let dir = self.here.display().to_string();
+        let line = format!("export PATH=\"$PATH:{dir}\"");
+        let old = fs::read_to_string(&f).unwrap_or_default();
+        if old.lines().any(|l| l.trim() == line) { return Ok(()); }
+        let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+        fs::write(&f, format!("{old}{sep}{line}\n")).map_err(|e| format!("không sửa được {}: {e}", f.display()))
+    }
+    #[cfg(windows)]
+    fn add_to_path(&self) -> Res {
+        // giữ nguyên các %BIẾN% trong PATH; dòng cuối để Windows báo cho các chương trình là môi trường đã đổi
+        let ps = r"$ErrorActionPreference='Stop'; $k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true)
+$p=[string]$k.GetValue('Path','','DoNotExpandEnvironmentNames'); $d=$env:DROIDDESK_DIR
+if(($p -split ';' | % { $_.TrimEnd('\') }) -notcontains $d){ $k.SetValue('Path',(@($p.TrimEnd(';'),$d) | ? { $_ }) -join ';',$(if($p){$k.GetValueKind('Path')}else{'ExpandString'})); [Environment]::SetEnvironmentVariable('DROIDDESK_DIR',$null,'User') }";
+        let r = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", ps]).env("DROIDDESK_DIR", &self.here).output().map_err(|e| e.to_string())?;
+        if !r.status.success() { return Err(format!("không sửa được PATH: {}", String::from_utf8_lossy(&r.stderr).trim())); }
         Ok(())
     }
 }
@@ -359,6 +383,7 @@ fn run(a: &[String]) -> Res {
 }
 fn main() {
     // adb chạy ngầm mãi: nó mà thừa hưởng ống ra của lệnh này thì ai đọc ống sẽ chờ không bao giờ xong
+    #[cfg(windows)]
     for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] { unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0); } }
     let a: Vec<String> = std::env::args_os().skip(1).map(|x| x.to_string_lossy().into_owned()).collect();
     if let Err(e) = run(&a) { eprintln!("{e}"); exit(1); }

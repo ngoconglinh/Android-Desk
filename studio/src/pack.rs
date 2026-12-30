@@ -1,18 +1,26 @@
 //! Tệp exe phát hành mang sẵn mọi thứ (Tinydroid, droiddesk.exe, adb) ở đuôi, do pack.py nối vào: [zip][độ dài zip, u64 LE][sha256 dạng hex]["DROIDDESK"].
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+use crate::sys;
+
 const END: &[u8] = b"DROIDDESK";
 const TAIL: usize = 8 + 64 + END.len();
 
-/// Nơi chứa máy và dữ liệu: cạnh exe nếu ở đó đã có sẵn, không thì %LOCALAPPDATA%\DroidDesk
+/// tar của hệ điều hành (Windows: có từ 10 1803, là bản thấp nhất Tinydroid cần; macOS: bsdtar) đều đọc được zip
+fn tar() -> PathBuf {
+    if cfg!(windows) { Path::new(&env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\tar.exe") } else { "tar".into() }
+}
+/// Nơi chứa máy và dữ liệu: cạnh exe nếu ở đó đã có sẵn, không thì %LOCALAPPDATA%\DroidDesk (macOS: ~/Library/Application Support/DroidDesk)
 pub fn home() -> PathBuf {
     let by = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)).unwrap_or_default();
-    if by.join("devices.json").exists() || by.join("tinydroid-multi.exe").exists() { return by; }
-    env::var_os("LOCALAPPDATA").map_or(by, |d| Path::new(&d).join("DroidDesk"))
+    if by.join("devices.json").exists() || by.join(sys::exe("tinydroid-multi")).exists() { return by; }
+    let (var, sub) = if cfg!(windows) { ("LOCALAPPDATA", "DroidDesk") } else { ("HOME", "Library/Application Support/DroidDesk") };
+    env::var_os(var).map_or(by, |d| Path::new(&d).join(sub))
 }
 /// Bung gói trong exe ra home nếu ở đó chưa có đúng gói này. Máy, app và cài đặt của người dùng không nằm trong gói nên giữ nguyên.
 pub fn unpack(exe: &Path, home: &Path) -> io::Result<()> {
@@ -33,9 +41,11 @@ pub fn unpack(exe: &Path, home: &Path) -> io::Result<()> {
     for d in [&new, &old] { if d.exists() { fs::remove_dir_all(d)?; } fs::create_dir(d)?; }
     f.seek(SeekFrom::Start(start))?;
     io::copy(&mut f.take(len), &mut fs::File::create(new.join("pack.zip"))?)?;
-    // tar của Windows (có từ 10 1803, là bản thấp nhất Tinydroid cần) đọc được zip
-    let tar = Path::new(&env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\tar.exe");
-    let r = Command::new(tar).args(["-xf", "pack.zip"]).current_dir(&new).creation_flags(0x0800_0000).output()?; // CREATE_NO_WINDOW
+    let mut c = Command::new(tar());
+    c.args(["-xf", "pack.zip"]).current_dir(&new);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let r = c.output()?;
     if !r.status.success() { return Err(io::Error::other(String::from_utf8_lossy(&r.stderr).trim().to_owned())); }
     fs::remove_file(new.join("pack.zip"))?;
     for e in fs::read_dir(&new)? {
@@ -62,7 +72,7 @@ mod tests {
         let (src, home, exe) = (d.join("src"), d.join("Máy của tôi"), d.join("a.exe"));
         let pack = |v: &str, id: u8| {
             for x in ["image", "adb"] { fs::create_dir_all(src.join(x)).unwrap(); fs::write(src.join(x).join(v), v).unwrap(); }
-            assert!(Command::new("C:\\Windows\\System32\\tar.exe").args(["-a", "-cf", "../p.zip", "image", "adb"]).current_dir(&src).status().unwrap().success());
+            assert!(Command::new(tar()).args(["-a", "-cf", "../p.zip", "image", "adb"]).current_dir(&src).status().unwrap().success());
             fs::remove_dir_all(&src).unwrap();
             let z = fs::read(d.join("p.zip")).unwrap();
             fs::write(&exe, [&b"MZ..."[..], &z, &(z.len() as u64).to_le_bytes(), &[id; 64], END].concat()).unwrap();

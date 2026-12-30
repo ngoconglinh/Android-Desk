@@ -227,7 +227,7 @@ impl Studio {
         img(DROID, WHITE, 14.0).paint_at(&u, mid(l, 14.0));
         u.label(bold(TITLE, 12.0));
         if button(&mut u, Some(DEVICES), if self.conf.hide { "Hiện danh sách máy" } else { "Ẩn danh sách máy" }, Kind::Normal, true) { self.hide(); }
-        pill(&mut u, "Tinydroid v0.11.5 · Windows x64", None);
+        pill(&mut u, if cfg!(windows) { "Tinydroid v0.11.5 · Windows x64" } else { "Tinydroid v0.11.5 · macOS" }, None);
         if self.toast.1.elapsed() < Duration::from_secs(7) { u.add_space(12.0); u.label(bold(&self.toast.0, 12.0)); }
         let mut u = child(ui, r, "r", Layout::right_to_left(Align::Center));
         u.spacing_mut().item_spacing.x = 0.0;
@@ -466,7 +466,7 @@ impl Studio {
             ui.painter().rect_filled(r.expand(EDGE), 14, c(0x2a302c));
             if self.state(n) != State::On { ui.painter().rect_filled(r, 0, c(0xe9ede8)); }
             match self.state(n) {
-                State::On => { *screen = Some(r); if let Some(q) = res { ui.painter().text(q.right_center(), Align2::RIGHT_CENTER, format!("{w}×{h}  ·  {:.0}%", 100.0 * r.width() * ui.ctx().pixels_per_point() / w as f32), FontId::monospace(11.0), SOFT); } }
+                State::On => { *screen = Some(r); #[cfg(not(windows))] self.mirror(ui, n, r); if let Some(q) = res { ui.painter().text(q.right_center(), Align2::RIGHT_CENTER, format!("{w}×{h}  ·  {:.0}%", 100.0 * r.width() * ui.ctx().pixels_per_point() / w as f32), FontId::monospace(11.0), SOFT); } }
                 st => {
                     let at: Pos2 = r.center() - vec2(0.0, if st == State::Off { 28.0 } else { 0.0 });
                     ui.painter().text(at, Align2::CENTER_CENTER, match st { State::Opening => "Đang khởi động…", State::Closing => "Đang tắt…", _ => "Máy đang tắt" }, FontId::proportional(12.0), SOFT);
@@ -474,6 +474,19 @@ impl Studio {
                     if st == State::Off && button(&mut u, None, "Khởi chạy", Kind::Go, !self.busy.contains(&n)) { self.start(n); }
                 }
             }
+        }
+    }
+    /// macOS: máy không có cửa sổ riêng, nên vẽ hình lấy qua adb và cho nút mở trang web của nó
+    #[cfg(not(windows))]
+    fn mirror(&mut self, ui: &mut Ui, n: u32, r: Rect) {
+        self.grab(n);
+        match &self.view {
+            Some((m, t)) if *m == n => { ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), WHITE); }
+            _ => { ui.painter().text(r.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), SOFT); }
+        }
+        let mut u = child(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 24.0), vec2(r.width(), 28.0)), "web", Layout::top_down(Align::Center));
+        if button(&mut u, None, "Mở trong trình duyệt", Kind::Normal, true) {
+            if let Err(e) = Command::new("open").arg(format!("http://localhost:{}", sys::web(n))).spawn() { self.tell(format!("Không mở được trình duyệt: {e}")); }
         }
     }
     fn modal(&mut self, ctx: &Context) {

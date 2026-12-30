@@ -1,5 +1,5 @@
 //! DroidDesk Studio: bảng điều khiển nhiều máy Tinydroid. Máy nằm trong devices.json; mỗi máy có thư mục dữ liệu riêng (storage, storage-2, ...).
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod log;
 mod pack;
 mod sys;
@@ -9,6 +9,7 @@ use eframe::egui::{self, Context, ViewportCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc::{Receiver, Sender, channel}};
@@ -18,7 +19,9 @@ use sys::{MOST, Seen};
 
 const TITLE: &str = "DroidDesk Studio";
 /// Bản Tinydroid này nhận lệnh từ bảng qua tin này: 0 đổi mạng, còn lại là mã phím Android
+#[cfg(windows)]
 const TOLD: u32 = 0x8010;
+#[cfg(windows)]
 const CLOSE: u32 = 0x10;
 const ERROR_GEN_FAILURE: i32 = 31;
 
@@ -82,6 +85,11 @@ struct Studio {
     /// Góc mở của máy gập đang chọn (chưa hỏi được: None), và đang có lệnh gập chưa xong
     hinge: Option<u32>, folding: bool,
     toast: (String, Instant), hint: &'static str, closing: Option<Instant>,
+    /// macOS: hình màn hình lấy qua adb (máy nào), và đang có lệnh lấy chưa xong
+    #[cfg(not(windows))]
+    view: Option<(u32, egui::TextureHandle)>,
+    #[cfg(not(windows))]
+    grabbing: bool,
 }
 
 impl Studio {
@@ -108,6 +116,7 @@ impl Studio {
             chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
             log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
             page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None,
+            #[cfg(not(windows))] view: None, #[cfg(not(windows))] grabbing: false,
         };
         s.weigh(s.conf.devices.keys().copied().collect());
         // lần trước bảng đóng khi đang nhân bản. Máy đã có trong danh sách thì chép xong rồi, chỉ còn sót dấu
@@ -174,20 +183,26 @@ impl Studio {
         if self.state(n) != State::Off || self.busy.contains(&n) || self.closing.is_some() { return; }
         let Some(d) = self.conf.devices.get(&n).cloned() else { return };
         if let Err(e) = sys::web_pref(&self.folder(n), d.web) { self.tell(format!("Không ghi được web=always: {e}")); }
-        let mut c = Command::new(self.here.join("tinydroid-multi.exe"));
+        let mut c = Command::new(self.here.join(sys::exe("tinydroid-multi")));
         let shared = self.here.join("shared");
         c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--share"]).arg(&shared);
         if let Some((w, h)) = cover(&d) { c.args(["--fold", &format!("{w}x{h}")]); }
+        #[cfg(not(windows))]
+        c.args(["--serve", &sys::web(n).to_string(), "--net"]);
         let r = fs::create_dir_all(&shared).and_then(|()| -> io::Result<()> {
             let mut slots = self.slots.lock().unwrap();
-            if let std::collections::btree_map::Entry::Vacant(e) = slots.entry(n) { e.insert(sys::Slot::new(self.main)?); }
-            slots[&n].run(&mut c)
+            // macOS: Slot::new nhận cổng trang web của máy thay cho cửa sổ chính
+            if let std::collections::btree_map::Entry::Vacant(e) = slots.entry(n) { e.insert(sys::Slot::new(if cfg!(windows) { self.main } else { sys::web(n) as isize })?); }
+            slots.get_mut(&n).unwrap().run(&mut c)
         });
         match r { Ok(()) => { self.opened.insert(n, Instant::now()); } Err(e) => self.tell(format!("{} không mở được: {e}", self.name(n))) }
     }
     fn stop(&mut self, n: u32) {
         match self.state(n) {
+            #[cfg(windows)]
             State::On => sys::tell(self.seen(n).wnd, CLOSE, 0),
+            #[cfg(not(windows))]
+            State::On => if let Some(s) = self.slots.lock().unwrap().get(&n) { s.stop() },
             State::Opening => { self.opened.remove(&n); self.seen.remove(&n); self.slots.lock().unwrap().remove(&n); } // chưa có cửa sổ để bảo tắt
             _ => {}
         }
@@ -238,8 +253,17 @@ impl Studio {
     }
 
     // ---- lệnh cho máy đang chọn ----
+    #[cfg(windows)]
     fn press(&self, code: usize) { sys::tell(self.seen(self.chosen).wnd, TOLD, code); }
+    /// macOS: không có cửa sổ để nhắn, nên gửi phím Android qua adb; 0 (đổi mạng) chưa làm được
+    #[cfg(not(windows))]
+    fn press(&self, code: usize) {
+        let n = self.chosen;
+        if code == 0 { return; }
+        self.bg(move || sys::shell(n, &format!("input keyevent {code}"), 5), |s, r| if let Err(e) = r { s.tell(format!("Không gửi được phím: {e}")) });
+    }
     fn network(&mut self) {
+        if cfg!(not(windows)) { return self.tell("Chưa bật/tắt được mạng trên macOS"); }
         let off = fs::read_to_string(self.folder(self.chosen).join("network")).is_ok_and(|x| x.trim() == "0");
         self.press(0);
         self.tell(format!("{}: {} mạng", self.name(self.chosen), if off { "bật" } else { "tắt" }));
@@ -273,7 +297,20 @@ impl Studio {
             fs::write(dir.join(&f), p).map(|_| f)
         }, |s, r| s.tell(match r { Ok(f) => format!("Đã lưu {f}"), Err(e) => format!("Không chụp được: {e}") }));
     }
-    fn show(&mut self, dir: PathBuf) { if let Err(e) = fs::create_dir_all(&dir).and_then(|_| Command::new("explorer").arg(&dir).spawn()) { self.tell(format!("Không mở được thư mục: {e}")); } }
+    fn show(&mut self, dir: PathBuf) { if let Err(e) = fs::create_dir_all(&dir).and_then(|_| Command::new(if cfg!(windows) { "explorer" } else { "open" }).arg(&dir).spawn()) { self.tell(format!("Không mở được thư mục: {e}")); } }
+    /// macOS: lấy hình màn hình qua adb, xong thì vẽ lại và lấy tiếp
+    #[cfg(not(windows))]
+    fn grab(&mut self, n: u32) {
+        if std::mem::replace(&mut self.grabbing, true) { return; }
+        self.bg(move || -> Result<egui::ColorImage, String> {
+            let p = sys::shell(n, "screencap -p", 5).map_err(|e| e.to_string())?;
+            let i = image::load_from_memory(&p).map_err(|e| e.to_string())?.into_rgba8();
+            Ok(egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()))
+        }, move |s, r| {
+            s.grabbing = false;
+            if let Ok(i) = r { match &mut s.view { Some((m, t)) if *m == n => t.set(i, Default::default()), v => *v = Some((n, s.ctx.load_texture("screen", i, Default::default()))) } }
+        });
+    }
     fn install(&mut self, n: u32, files: Vec<PathBuf>) {
         let (exe, name) = (self.conf.adb.clone(), self.name(n).to_owned());
         self.tell(format!("{name}: đang cài…"));
@@ -292,8 +329,10 @@ impl Studio {
         self.bg(move || sys::adb(&exe, &["start-server".as_ref()]), |s, r| s.tell(match r { Ok(o) if o.status.success() => "ADB đã sẵn sàng".into(), Ok(_) => "ADB không khởi động được".into(), Err(e) => format!("ADB lỗi: {e}") }));
     }
     fn setup_cli(&self) {
-        let mut c = Command::new(self.here.join("droiddesk.exe"));
-        c.arg("setup").creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut c = Command::new(self.here.join(sys::exe("droiddesk")));
+        c.arg("setup");
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         self.bg(move || c.output(), |s, r| s.tell(match r { Ok(o) if o.status.success() => "Đã cài CLI. Mở terminal hay phiên AI mới để dùng".into(), Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(), Err(e) => format!("Không chạy được droiddesk.exe: {e}") }));
     }
     fn dialog(&mut self, what: Choose, frame: &eframe::Frame) {
@@ -301,7 +340,7 @@ impl Studio {
         let n = self.chosen;
         match what {
             Choose::Apk => { let d = d.set_title(format!("Cài lên {}", self.name(n))).add_filter("APK", &["apk"]); self.bg(move || d.pick_files(), move |s, r| if let Some(f) = r { s.install(n, f) }) }
-            Choose::Adb => { let d = d.add_filter("adb.exe", &["exe"]); self.bg(move || d.pick_file(), |s, r| if let Some(f) = r { s.adb_e = f.display().to_string(); s.set_adb() }) }
+            Choose::Adb => { let d = if cfg!(windows) { d.add_filter("adb.exe", &["exe"]) } else { d }; self.bg(move || d.pick_file(), |s, r| if let Some(f) = r { s.adb_e = f.display().to_string(); s.set_adb() }) }
             Choose::Shots => { let d = d.set_directory(&self.conf.shots); self.bg(move || d.pick_folder(), |s, r| if let Some(f) = r { s.shots_e = f.display().to_string(); s.set_shots() }) }
         }
     }
@@ -354,14 +393,15 @@ fn main() -> eframe::Result {
         r => match r.map_err(|e| e.to_string()).and_then(|x| serde_json::from_str(&x).map_err(|e| e.to_string())) { Ok(c) => c, Err(e) => { say(format!("Không đọc được devices.json: {e}")); return Ok(()); } } // không ghi đè danh sách máy của người dùng
     };
     conf.panel = exe;
-    let adb = here.join("adb").join("adb.exe");
+    let adb = here.join("adb").join(sys::exe("adb"));
     if !Path::new(&conf.adb).is_file() && adb.is_file() { conf.adb = adb.display().to_string(); }
     let view = egui::ViewportBuilder::default().with_title(TITLE).with_icon(ui::app_icon()).with_decorations(false).with_drag_and_drop(false).with_inner_size([1500.0, 1010.0]).with_min_inner_size([1100.0, 640.0]);
     let r = eframe::run_native(TITLE, eframe::NativeOptions { viewport: view, centered: true, ..Default::default() }, Box::new(|c| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let RawWindowHandle::Win32(w) = c.window_handle()?.as_raw() else { return Err("cần Windows".into()) };
+        // Windows: cửa sổ máy là cửa sổ con của cửa sổ này. macOS: không cần
+        let main = match c.window_handle()?.as_raw() { RawWindowHandle::Win32(w) => w.hwnd.get(), _ if cfg!(windows) => return Err("cần Windows".into()), _ => 0 };
         ui::style(&c.egui_ctx);
-        Ok(Box::new(Studio::new(c.egui_ctx.clone(), w.hwnd.get(), here, conf)))
+        Ok(Box::new(Studio::new(c.egui_ctx.clone(), main, here, conf)))
     }));
     if let Err(e) = &r { say(format!("Không mở được cửa sổ: {e}")); }
     r

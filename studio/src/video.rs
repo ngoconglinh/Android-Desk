@@ -1,9 +1,17 @@
 //! Quay màn hình một máy thành mp4: trong máy không có screenrecord, nên lấy liền nhau các ảnh của screencap và để Windows (Media Foundation) mã hóa
+#[cfg(not(windows))]
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+pub static ENOUGH: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+mod imp {
 use crate::sys;
 use image::{RgbImage, imageops};
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc::sync_channel};
+use std::sync::{atomic::Ordering::Relaxed, mpsc::sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::{Win32::Media::MediaFoundation::*, core::HSTRING};
@@ -12,7 +20,7 @@ use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 const FPS: u32 = 20;
 /// Bộ mã hóa H.264 của Windows không nhận hình lớn hơn
 const MOST: f64 = 4096. * 2304.;
-pub static ENOUGH: AtomicBool = AtomicBool::new(false);
+use super::ENOUGH;
 unsafe extern "system" fn ctrl(_: u32) -> i32 { ENOUGH.store(true, Relaxed); 1 }
 
 /// Một ảnh PNG trong dòng các ảnh liền nhau
@@ -141,3 +149,9 @@ mod tests {
         assert_eq!(fit(RgbImage::new(5, 3), 4, 2).len(), 32);
     }
 }
+}
+#[cfg(windows)]
+pub use imp::record;
+/// Chưa quay được trên hệ điều hành này
+#[cfg(not(windows))]
+pub fn record(_: u32, _: u64, _: &Path) -> Result<(f32, u32), String> { Err("quay video chưa có trên hệ điều hành này".into()) }
