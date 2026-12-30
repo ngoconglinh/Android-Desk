@@ -23,7 +23,7 @@ const CLOSE: u32 = 0x10;
 const ERROR_GEN_FAILURE: i32 = 31;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
-struct Dev { name: String, w: u32, h: u32, dpi: u32 }
+struct Dev { name: String, w: u32, h: u32, dpi: u32, #[serde(default)] web: bool }
 /// Lệnh từ droiddesk.exe. Nó nhắc lại đến khi thấy kết quả trong devices.json, nên làm lần thứ hai phải vô hại
 #[derive(Deserialize)]
 enum Told {
@@ -40,7 +40,7 @@ struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostar
     panel: PathBuf }
 impl Default for Conf {
     fn default() -> Self {
-        let dev = |name: &str, w, h, dpi| Dev { name: name.into(), w, h, dpi };
+        let dev = |name: &str, w, h, dpi| Dev { name: name.into(), w, h, dpi, web: false };
         Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: pack::home().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false, panel: PathBuf::new() }
     }
 }
@@ -172,11 +172,12 @@ impl Studio {
     fn taken(&self, name: &str, but: u32) -> bool { self.conf.devices.iter().any(|(n, d)| *n != but && d.name.to_lowercase() == name.to_lowercase()) }
     fn start(&mut self, n: u32) {
         if self.state(n) != State::Off || self.busy.contains(&n) || self.closing.is_some() { return; }
-        let Some(d) = self.conf.devices.get(&n) else { return };
+        let Some(d) = self.conf.devices.get(&n).cloned() else { return };
+        if let Err(e) = sys::web_pref(&self.folder(n), d.web) { self.tell(format!("Không ghi được web=always: {e}")); }
         let mut c = Command::new(self.here.join("tinydroid-multi.exe"));
         let shared = self.here.join("shared");
         c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--share"]).arg(&shared);
-        if let Some((w, h)) = cover(d) { c.args(["--fold", &format!("{w}x{h}")]); }
+        if let Some((w, h)) = cover(&d) { c.args(["--fold", &format!("{w}x{h}")]); }
         let r = fs::create_dir_all(&shared).and_then(|()| -> io::Result<()> {
             let mut slots = self.slots.lock().unwrap();
             if let std::collections::btree_map::Entry::Vacant(e) = slots.entry(n) { e.insert(sys::Slot::new(self.main)?); }
@@ -373,7 +374,7 @@ mod tests {
     #[test]
     fn old_conf() {
         let c: Conf = serde_json::from_str(r#"{"devices":{"12":{"name":"Máy","w":720,"h":1280,"dpi":320,"sync":true}},"adb":"a","shots":"C:\\s","autostart":true,"sync":true}"#).unwrap();
-        assert_eq!(c.devices[&12], Dev { name: "Máy".into(), w: 720, h: 1280, dpi: 320 });
+        assert_eq!(c.devices[&12], Dev { name: "Máy".into(), w: 720, h: 1280, dpi: 320, web: false });
         let x = serde_json::to_string(&c).unwrap();
         assert!(!x.contains("sync"));
         assert_eq!(serde_json::from_str::<Conf>(&x).unwrap().devices, c.devices);

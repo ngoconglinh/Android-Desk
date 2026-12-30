@@ -269,3 +269,14 @@ pub fn devices() -> io::Result<String> {
     Ok(r)
 }
 pub fn adb(exe: &str, a: &[&std::ffi::OsStr]) -> io::Result<Output> { Command::new(exe).args(a).creation_flags(CREATE_NO_WINDOW).output() }
+
+/// Ghi web=always (hoặc bỏ dòng web=) trong data/system/prefs của máy. Chỉ gọi khi máy tắt: lúc chạy, máy giữ tệp này trong bộ nhớ
+pub fn web_pref(folder: &Path, on: bool) -> std::io::Result<()> {
+    let p = folder.join("data").join("system").join("prefs");
+    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut v: Vec<&str> = old.lines().filter(|l| !l.starts_with("web=")).collect();
+    if on { v.push("web=always"); }
+    let new = if v.is_empty() { String::new() } else { v.join("\n") + "\n" };
+    if new == old || !p.parent().is_some_and(|d| d.is_dir()) { return Ok(()); }
+    std::fs::write(&p, new)
+}

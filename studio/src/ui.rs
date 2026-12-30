@@ -268,7 +268,7 @@ impl Studio {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if button(ui, Some(REFRESH), "Làm mới ADB", Kind::Normal, true) { self.adb_again(); }
-                if button(ui, Some(PLUS), "Tạo máy mới", Kind::Go, true) { self.ask = Some(Ask::Form(Form { n: None, d: Dev { name: String::new(), w: 1080, h: 2400, dpi: 420 }, fresh: true })); }
+                if button(ui, Some(PLUS), "Tạo máy mới", Kind::Go, true) { self.ask = Some(Ask::Form(Form { n: None, d: Dev { name: String::new(), w: 1080, h: 2400, dpi: 420, web: false }, fresh: true })); }
             });
             ui.add_space(4.0);
             let ports: Vec<_> = on.iter().filter(|n| self.vitals.adb.as_ref().is_some_and(|a| a.contains(&format!("{}\tdevice", sys::serial(**n))))).map(|n| sys::port(*n)).collect();
@@ -496,6 +496,9 @@ impl Studio {
                         ComboBox::from_id_salt("size").width(212.0).selected_text(SIZES.iter().find(|s| (s.1, s.2, s.3) == (d.w, d.h, d.dpi)).map_or("Tùy chỉnh", |s| s.0)).show_ui(ui, |ui| for s in SIZES { if ui.selectable_label((s.1, s.2, s.3) == (d.w, d.h, d.dpi), s.0).clicked() { (d.w, d.h, d.dpi) = (s.1, s.2, s.3); } });
                         ui.end_row();
                         for (x, v, range) in [("Rộng (px)", &mut d.w, 240..=4096), ("Cao (px)", &mut d.h, 240..=4096), ("Mật độ (dpi)", &mut d.dpi, 120..=640)] { ui.label(x); ui.add(DragValue::new(v).range(range)); ui.end_row(); }
+                        ui.label("Trang web");
+                        ui.checkbox(&mut d.web, "Chạy cả trang ẩn (cần cho quảng cáo, +~700 MB)").on_hover_text("Tương đương lệnh 'web always'. Áp dụng ở lần mở máy kế tiếp.");
+                        ui.end_row();
                     });
                     (if f.n.is_some() { "Lưu" } else { "Tạo máy" }, Kind::Go, !f.d.name.trim().is_empty())
                 }
@@ -522,7 +525,7 @@ mod tests {
     fn fits_and_finds() {
         let r = fit(Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 400.0)), 1000, 2000);
         assert_eq!((r.size(), r.center()), (vec2(100.0, 200.0), pos2(60.0, 220.0)));
-        let d = Dev { name: "Máy_Ảo".into(), w: 720, h: 1280, dpi: 320 };
+        let d = Dev { name: "Máy_Ảo".into(), w: 720, h: 1280, dpi: 320, web: false };
         for x in ["", " máy_ảo ", "720x1280", "720×1280", "5557", "emulator-5556"] { assert!(matches(x, 2, &d), "{x}"); }
         assert!(!matches("1080", 2, &d));
     }
