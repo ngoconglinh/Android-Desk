@@ -4,6 +4,8 @@
 mod sys;
 #[path = "../video.rs"]
 mod video;
+#[path = "../mcp.rs"]
+mod mcp;
 
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -36,6 +38,7 @@ const HELP: &str = "droiddesk <lệnh> <máy> ...      máy: số hay tên trong
   apps <máy>                    các app đã cài
   open <máy> <package>          mở app
   shell <máy> <lệnh...>         adb shell
+  mcp                           máy chủ MCP qua stdin/stdout, cho các chương trình AI
   setup                         thêm vào PATH và chỉ cho AI cách dùng (skill)";
 
 type Res<T = ()> = Result<T, String>;
@@ -281,6 +284,7 @@ if(($p -split ';' | % { $_.TrimEnd('\') }) -notcontains $d){ $k.SetValue('Path',
 fn run(a: &[String]) -> Res {
     let cmd = a.first().map_or("help", |x| x);
     if matches!(cmd, "help" | "-h" | "--help") { println!("{HELP}"); return Ok(()); }
+    if cmd == "mcp" { mcp::serve(); return Ok(()); }
     const ALL: [&str; 20] = ["list", "setup", "create", "copy", "rename", "resize", "delete", "start", "stop", "screen", "tap", "text", "key", "swipe", "shot", "record", "install", "apps", "open", "shell"];
     if !ALL.contains(&cmd) { return Err(format!("không có lệnh \"{cmd}\"\n\n{HELP}")); }
     let d = Droid::new()?;

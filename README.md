@@ -64,6 +64,16 @@ droiddesk delete 5 "tên mới"
 
 Chạy `droiddesk` không tham số để xem đủ lệnh. Nhân bản, sửa, xóa cần máy đang tắt. `screen`, `tap`, `text`, `key`, `swipe` chỉ dùng được với app debuggable, đúng theo giới hạn của Tinydroid.
 
+## MCP
+
+`droiddesk mcp` là máy chủ MCP qua stdin/stdout, mỗi lệnh ở trên là một công cụ; `shot` trả luôn ảnh. Thêm vào cấu hình của chương trình AI:
+
+```json
+{"mcpServers": {"droiddesk": {"command": "C:\\Users\\<tên>\\AppData\\Local\\DroidDesk\\droiddesk.exe", "args": ["mcp"]}}}
+```
+
+Với Claude Code: `claude mcp add -s user droiddesk -- <đường dẫn>\droiddesk.exe mcp`
+
 ## Quyền
 
 App xin quyền thì hiện hộp thoại như Android 11 ("While using the app", "Only this time", "Don't allow"). Giữ icon app rồi chọn App info để xem, thu hồi từng quyền và bật quyền đặc biệt: hiện trên app khác, sửa cài đặt hệ thống, cài app lạ, quyền truy cập sử dụng, mọi tệp. Từ dòng lệnh:
