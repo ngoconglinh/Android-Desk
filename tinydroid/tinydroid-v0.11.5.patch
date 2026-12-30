@@ -1,3 +1,20 @@
+diff --git a/apps/home/src/id/tinydroid/home/Home.java b/apps/home/src/id/tinydroid/home/Home.java
+index 4927322..3c2b43f 100644
+--- a/apps/home/src/id/tinydroid/home/Home.java
++++ b/apps/home/src/id/tinydroid/home/Home.java
+@@ -154,10 +154,11 @@ public class Home extends Activity {
+         if (own(a)) { open(a); return; }
+         final List<String> l = new ArrayList<>();
+         l.add(tr("Open"));
++        l.add(tr("App info"));
+         l.add(tr("Clear data"));
+         if (!a.system) l.add(tr("Uninstall"));
+         new AlertDialog.Builder(this).setTitle(a.label + " " + a.version).setItems(l.toArray(new String[0]), (d, i) -> {
+-            if (i == 0) open(a); else if (i == 1) { Apps.clear(a); Toast.makeText(this, tr("Cleared the data of {0}", a.label), 0).show(); } else { Apps.remove(a); reload(); }
++            if (i == 0) open(a); else if (i == 1) startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", a.pkg, null))); else if (i == 2) { Apps.clear(a); Toast.makeText(this, tr("Cleared the data of {0}", a.label), 0).show(); } else { Apps.remove(a); reload(); }
+         }).show();
+     }
+ 
 diff --git a/core/src/adb/cmds.rs b/core/src/adb/cmds.rs
 index 94ec3ab..0043873 100644
 --- a/core/src/adb/cmds.rs
@@ -148,6 +165,19 @@ index 6490b1b..cd2358e 100644
      /// Who draws OpenGL from the next app on: "gpu", "cpu", or "auto" as it fits
      pub fn gl(&mut self, how: &str) { self.tell("Ltinydroid/Prefs;", "gl(Ljava/lang/String;)V", how) }
      /// May native code use several processors, from the next app on: "auto", or "1" for one only
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 3a6aacb..5ab5916 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -321,7 +321,7 @@ When several activities take an intent equally well, `Pm.resolveIntent` answers
+ 
+ - `Jobs.java` runs jobs of `JobScheduler` while their app is open. Unfinished ones are written down and go on when it is opened again. Nothing runs in the background. The same holds for alarms and for `Sync.java`, which wakes the `SyncAdapter` of an app.
+ - `Accounts.java` is the account manager. It has the accounts that apps make themselves, in `data/system/app-accounts`. That file is sealed on Windows and hidden from apps (`host/src/vault.rs`).
+-- Permissions are asked for once for each group (`Ask.java`). After two refusals nobody asks again; the page of the app in the settings changes them. What is granted is in `data/system/grants`. The camera and the telephone do not exist, so these are refused without a question.
++- Permissions are asked for once for each group (`Ask.java`). After two refusals nobody asks again; the page of the app in the settings (`Rights.java`) changes them, and has the switches for special access. What is granted is in `data/system/grants`, except for "Only this time", which ends with the process. Camera, microphone, location, telephone and sensors are asked for as on a phone, although there is nothing behind them.
+ - The app runs in the same process as the services. Permissions are checked by the providers (`Table.need`); they do not protect files against an app that opens their path itself. Tinydroid is not a sandbox for malware. See "What an app can reach".
+ 
+ ### Notifications, printing, the start of an app
 diff --git a/docs/usage.md b/docs/usage.md
 index 88966c9..e7d42f4 100644
 --- a/docs/usage.md
@@ -598,9 +628,18 @@ index 0000000..64acd81
 +    public List<DisplayFeature> getDisplayFeatures() { return features; }
 +}
 diff --git a/java/tinydroid/Adb.java b/java/tinydroid/Adb.java
-index f4d241c..bcf0f4b 100644
+index f4d241c..429f9ae 100644
 --- a/java/tinydroid/Adb.java
 +++ b/java/tinydroid/Adb.java
+@@ -401,7 +401,7 @@ final class Adb {
+                 if (!k.requestedPermissions.contains(q)) return fail("\nException occurred while executing '" + c + "':\njava.lang.SecurityException: Package " + p + " has not requested permission " + q) + 254;
+                 Pm.grants(p, g -> {
+                     if (c.equals("grant")) g.add(q); else g.remove(q);
+-                    if (p.equals(Pm.get().app.packageName)) { Pm.granted.clear(); Pm.granted.addAll(g); }
++                    if (p.equals(Pm.get().app.packageName)) if (c.equals("grant")) Pm.granted.add(q); else Pm.granted.remove(q);
+                 });
+                 return 0;
+             }
 @@ -427,7 +427,7 @@ final class Adb {
                  }
                  return 0;
@@ -610,8 +649,258 @@ index f4d241c..bcf0f4b 100644
              case "users": o.append("Users:\n\tUserInfo{0:Owner:c13} running\n"); return 0;
              case "libraries": o.append("library:android.test.base\nlibrary:android.test.mock\nlibrary:android.test.runner\nlibrary:org.apache.http.legacy\n"); return 0;
              case "instrumentation": for (Apps.App a : known()) try { for (PackageParser.Instrumentation x : new PackageParser().parsePackage(new File(a.file), 0).instrumentation) if (filter.isEmpty() || filter.equals(x.info.targetPackage)) o.append("instrumentation:").append(a.pkg).append('/').append(x.info.name).append(" (target=").append(x.info.targetPackage).append(")\n"); } catch (Exception e) { } return 0;
+diff --git a/java/tinydroid/Apps.java b/java/tinydroid/Apps.java
+index e720546..d4021eb 100644
+--- a/java/tinydroid/Apps.java
++++ b/java/tinydroid/Apps.java
+@@ -239,7 +239,7 @@ public final class Apps {
+         File[] l = f.listFiles(); if (l != null) for (File x : l) rm(x); f.delete(); }
+     /** Forget everything an app has stored, and what it has been allowed. */
+     public static void clear(App a) { clear(a.pkg); }
+-    static void clear(String pkg) { for (File f : new File[] { new File("/data/user/0", pkg), new File("/data/user_de/0", pkg), state(pkg), new File(Pm.GRANTS, pkg), new File(Store.ROOT, "Android/data/" + pkg) }) rm(f); }
++    static void clear(String pkg) { for (File f : new File[] { new File("/data/user/0", pkg), new File("/data/user_de/0", pkg), state(pkg), new File(Pm.GRANTS, pkg), new File(Ask.REFUSALS, pkg), new File(Store.ROOT, "Android/data/" + pkg) }) rm(f); }
+     /** What is known about a file is not true any more. */
+     static void forget(App a) { lost(a.file); }
+     /** What is known about an app that is not there any more, or not as it was */
+@@ -251,6 +251,8 @@ public final class Apps {
+         Accounts.gone(a.pkg);
+         Sync.gone(a.pkg);
+         Keymap.delete(a.pkg);
++        Ops.get().reset(a.pkg);
++        Prefs.gone(a.pkg);
+         rm(new File(a.file)); rm(new File(Bundles.OBB, a.pkg));
+         turn++;
+         Sys.host("removed " + a.file);
+diff --git a/java/tinydroid/Ask.java b/java/tinydroid/Ask.java
+index a823560..19c45bd 100644
+--- a/java/tinydroid/Ask.java
++++ b/java/tinydroid/Ask.java
+@@ -5,75 +5,101 @@ import android.app.*;
+ import android.content.*;
+ import android.net.Uri;
+ import android.os.*;
++import android.widget.*;
+ import java.io.*;
+ import java.util.*;
+ 
+ import static tinydroid.Sys.tr;
+ 
+ /**
+- * Asks whether an app may see the contacts, the calendar, the messages or the calls of this device, whether it is to be the one for messages, and which account it means. Camera,
+- * microphone, place and phone are refused without a question, because there are none here.
++ * Asks for the permissions that a phone asks for, whether an app is to be the one for messages, and which account it means. Camera, microphone, place and sensors are asked for as well,
++ * although there are none here: an app that has the permission finds no camera. What was said can be changed on the pages of Rights.
+  */
+ public final class Ask extends Activity {
+     static final class Group {
+         final String name; final String[] perms;
+         Group(String name, String... perms) { this.name = name; this.perms = perms; for (int i = 0; i < perms.length; i++) perms[i] = "android.permission." + perms[i]; }
+         boolean of(String p) { return Arrays.asList(perms).contains(p); }
+-        String label() { switch (name) { case "CONTACTS": return tr("Contacts"); case "CALENDAR": return tr("Calendar"); case "SMS": return tr("SMS"); default: return tr("Call logs"); } }
++        /** What Android itself calls it, in every language that it knows */
++        String label() { return android.content.res.Resources.getSystem().getString(id("permgrouplab_" + (name.equals("CALL_LOG") ? "calllog" : name.equals("ACTIVITY") ? "activityRecognition" : name.toLowerCase(Locale.ROOT)), "string")); }
++        int icon() { return id("perm_group_" + (name.equals("PHONE") ? "phone_calls" : name.equals("ACTIVITY") ? "activity_recognition" : name.toLowerCase(Locale.ROOT)), "drawable"); }
++        private static int id(String n, String type) { return android.content.res.Resources.getSystem().getIdentifier(n, type, "android"); }
+         /** What a phone asks, word for word */
+         String asks(String app) {
+             switch (name) {
+                 case "CONTACTS": return tr("Allow {0} to access your contacts?", app);
+                 case "CALENDAR": return tr("Allow {0} to access your calendar?", app);
+                 case "SMS": return tr("Allow {0} to send and view SMS messages?", app);
+-                default: return tr("Allow {0} to access your phone call logs?", app);
++                case "CALL_LOG": return tr("Allow {0} to access your phone call logs?", app);
++                case "LOCATION": return tr("Allow {0} to access this device's location?", app);
++                case "CAMERA": return tr("Allow {0} to take pictures and record video?", app);
++                case "MICROPHONE": return tr("Allow {0} to record audio?", app);
++                case "PHONE": return tr("Allow {0} to make and manage phone calls?", app);
++                case "STORAGE": return tr("Allow {0} to access photos and media on your device?", app);
++                case "SENSORS": return tr("Allow {0} to access sensor data about your vital signs?", app);
++                default: return tr("Allow {0} to access your physical activity?", app);
+             }
+         }
++        /** Those that a phone allows for as long as the app is used, or for once */
++        boolean used() { return name.equals("LOCATION") || name.equals("CAMERA") || name.equals("MICROPHONE"); }
+         /** Does the app say in its manifest that it wants any of them? */
+         boolean wanted() { for (String p : perms) if (Pm.get().app.requestedPermissions.contains(p)) return true; return false; }
+         boolean allowed() { for (String p : perms) if (Pm.granted.contains(p)) return true; return false; }
+-        void allow() { Pm.grants(Pm.get().app.packageName, s -> { for (String p : perms) if (Pm.get().app.requestedPermissions.contains(p)) { s.add(p); Pm.granted.add(p); } }); refused(0); }
++        /** Not only until the app ends */
++        boolean kept() { Set<String> s = Pm.grants(Pm.get().app.packageName); for (String p : perms) if (s.contains(p)) return true; return false; }
++        void allow() { allow(true); }
++        /** @param keep false: "only this time", which ends with the process */
++        void allow(boolean keep) { Pm.grants(Pm.get().app.packageName, s -> { for (String p : perms) if (Pm.get().app.requestedPermissions.contains(p)) { if (keep) s.add(p); Pm.granted.add(p); } }); refused(0); }
+         void take() { Pm.grants(Pm.get().app.packageName, s -> { for (String p : perms) { s.remove(p); Pm.granted.remove(p); } }); }
++        /** Is there anything among them that the app does not have yet? */
++        boolean asked(Set<String> want) { for (String p : perms) if (want.contains(p) && Pm.get().app.requestedPermissions.contains(p) && !Pm.granted.contains(p)) return true; return false; }
+         /** How often somebody has said no. After the second time nobody asks any more. */
+         int refused() { for (String s : no()) if (s.startsWith(name + "=")) return Integer.parseInt(s.substring(name.length() + 1)); return 0; }
+         void refused(int n) { synchronized (Pm.GRANTS) { ArrayList<String> l = no(); if (l.isEmpty() && n == 0) return; l.removeIf(s -> s.startsWith(name + "=")); if (n > 0) l.add(name + "=" + n); File f = file(); f.getParentFile().mkdirs(); if (l.isEmpty()) f.delete(); else Apps.write(f, String.join("\n", l).getBytes()); } }
+     }
+-    private static File file() { return new File("/data/system/refusals", Pm.get().app.packageName); }
++    static final File REFUSALS = new File("/data/system/refusals");
++    private static File file() { return new File(REFUSALS, Pm.get().app.packageName); }
+     private static ArrayList<String> no() { ArrayList<String> l = new ArrayList<>(); if (file().exists()) try { for (String s : Apps.read(file()).split("\n")) if (s.indexOf('=') > 0) l.add(s); } catch (IOException e) { } return l; }
+     static final Group[] GROUPS = {
+         new Group("CONTACTS", "READ_CONTACTS", "WRITE_CONTACTS", "GET_ACCOUNTS"),
+         new Group("CALENDAR", "READ_CALENDAR", "WRITE_CALENDAR"),
+         new Group("SMS", "READ_SMS", "SEND_SMS", "RECEIVE_SMS", "RECEIVE_MMS", "RECEIVE_WAP_PUSH"),
+         new Group("CALL_LOG", "READ_CALL_LOG", "WRITE_CALL_LOG", "PROCESS_OUTGOING_CALLS"),
++        new Group("PHONE", "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "ANSWER_PHONE_CALLS"),
++        new Group("LOCATION", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"),
++        new Group("CAMERA", "CAMERA"),
++        new Group("MICROPHONE", "RECORD_AUDIO"),
++        new Group("STORAGE", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "ACCESS_MEDIA_LOCATION"),
++        new Group("SENSORS", "BODY_SENSORS"),
++        new Group("ACTIVITY", "ACTIVITY_RECOGNITION"),
+     };
+-    /** Comes with a role only */
+-    static final Group PHONE = new Group("PHONE", "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "ANSWER_PHONE_CALLS");
++    /** The place while the app is not in front: no question of its own, but a choice on the page of the place (Rights) */
++    static final Group BACKGROUND = new Group("BACKGROUND", "ACCESS_BACKGROUND_LOCATION");
++    static Group group(String name) { for (Group g : GROUPS) if (g.name.equals(name)) return g; return null; }
+     static final String PERMS = "android.content.pm.action.REQUEST_PERMISSIONS", NAMES = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", RESULTS = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+-    private static final String ROLE = "android.app.role.action.REQUEST_ROLE", OWN = "android.settings.APPLICATION_DETAILS_SETTINGS",
+-        STAY = "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", STAYS = "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS", UNUSED = "android.intent.action.AUTO_REVOKE_PERMISSIONS",
++    private static final String ROLE = "android.app.role.action.REQUEST_ROLE",
++        STAY = "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+         KEYS = "com.android.keychain.CHOOSER", CERT = "android.credentials.INSTALL", RING = android.media.RingtoneManager.ACTION_RINGTONE_PICKER, MORE = android.provider.Settings.ACTION_ADD_ACCOUNT;
+     /** The page of a phone that AccountManager.newChooseAccountIntent names, and what it says there */
+     static final String CHOOSER = "android.accounts.ChooseTypeAndAccountActivity";
+     private static final String TYPES = "allowableAccountTypes";
+ 
+-    /** What a phone has a page of its own for in the settings: the page, the permission that the app has to name for it, the operation */
+-    private static final Object[][] SPECIAL = {
+-        { "android.settings.USAGE_ACCESS_SETTINGS", "PACKAGE_USAGE_STATS", AppOpsManager.OP_GET_USAGE_STATS },
+-        { "android.settings.action.MANAGE_OVERLAY_PERMISSION", "SYSTEM_ALERT_WINDOW", AppOpsManager.OP_SYSTEM_ALERT_WINDOW },
+-        { "android.settings.action.MANAGE_WRITE_SETTINGS", "WRITE_SETTINGS", AppOpsManager.OP_WRITE_SETTINGS },
+-        { "android.settings.MANAGE_UNKNOWN_APP_SOURCES", "REQUEST_INSTALL_PACKAGES", AppOpsManager.OP_REQUEST_INSTALL_PACKAGES },
+-    };
+-    private static Object[] special(Intent i) { for (Object[] s : SPECIAL) if (s[0].equals(i.getAction()) && Pm.get().app != null && Pm.get().app.requestedPermissions.contains("android.permission." + s[1])) return s; return null; }
+     /** MediaProjectionManager.createScreenCaptureIntent */
+     static final String RECORD = "com.android.systemui.media.MediaProjectionPermissionActivity";
+ 
+     /** What somebody has to be asked about; a group that the app has already grows without a question. */
+     static ArrayList<Group> open(String[] names) {
+         ArrayList<Group> l = new ArrayList<>();
+-        if (names != null) for (Group g : GROUPS) for (String n : names) if (g.of(n) && Pm.get().app.requestedPermissions.contains(n) && !Pm.granted.contains(n)) { if (g.allowed()) g.allow(); else if (g.refused() < 2) l.add(g); break; }
++        if (names == null) return l;
++        Set<String> want = new HashSet<>(Arrays.asList(names));
++        Group place = group("LOCATION");
++        // Android 11 answers a request for both at once with nothing at all
++        if (want.contains(BACKGROUND.perms[0]) && Pm.get().app.applicationInfo.targetSdkVersion >= 30 && want.removeAll(Arrays.asList(place.perms))) want.remove(BACKGROUND.perms[0]);
++        for (Group g : GROUPS) if (g.asked(want)) { if (g.allowed()) g.allow(g.kept()); else if (g.refused() < 2) l.add(g); }
++        if (BACKGROUND.asked(want) && BACKGROUND.refused() < 2 && (place.allowed() || l.contains(place))) l.add(BACKGROUND);
+         return l;
+     }
+-    static boolean explain(String perm) { for (Group g : GROUPS) if (g.of(perm)) return !Pm.granted.contains(perm) && g.refused() == 1; return false; }
++    static boolean explain(String perm) { for (Group g : GROUPS) if (g.of(perm)) return !Pm.granted.contains(perm) && g.refused() == 1; return BACKGROUND.of(perm) && !BACKGROUND.allowed() && BACKGROUND.refused() == 1; }
+     static Intent answer(String[] n) { int[] r = new int[n.length]; for (int i = 0; i < n.length; i++) r[i] = Pm.get().perm(n[i], Pm.get().app.packageName); return new Intent(PERMS).putExtra(NAMES, n).putExtra(RESULTS, r); }
+     /** The role that an intent wants, or null */
+     private static String role(Intent i) {
+@@ -82,12 +108,10 @@ public final class Ask extends Activity {
+     }
+     static boolean takes(Intent i) {
+         String a = String.valueOf(i.getAction());
+-        if (Roles.known(role(i)) || a.equals(KEYS) || a.equals(CERT) || a.equals(RING) || special(i) != null) return true;
++        if (Roles.known(role(i)) || a.equals(KEYS) || a.equals(CERT) || a.equals(RING)) return true;
+         if (a.equals(MORE)) return !kinds(i).isEmpty();
+-        // the pages of the app itself
+         android.content.pm.PackageParser.Package p = Pm.get().app;
+-        if (p == null || !a.equals(STAYS) && (i.getData() == null || !p.packageName.equals(i.getData().getSchemeSpecificPart()))) return false;
+-        return a.equals(STAYS) || a.equals(OWN) || a.equals(UNUSED) || a.equals(STAY) && p.requestedPermissions.contains("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS");
++        return p != null && a.equals(STAY) && i.getData() != null && p.packageName.equals(i.getData().getSchemeSpecificPart()) && p.requestedPermissions.contains("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS");
+     }
+ 
+     private ArrayList<Group> left;
+@@ -100,9 +124,7 @@ public final class Ask extends Activity {
+         if (b == null) waits = getIntent().getParcelableExtra(AccountManager.KEY_ACCOUNT_MANAGER_RESPONSE); else before = b.getParcelableArrayList("before");
+         Intent i = getIntent();
+         String a = String.valueOf(i.getAction()), r = role(i);
+-        Object[] s = special(i);
+         if (r != null) role(r);
+-        else if (s != null) special(s);
+         else if (a.equals(Vpn.ASK)) vpn();
+         else if (a.equals(RECORD)) say(tr("Can't record the screen"), tr("{0} wants to record or share the screen. This device can't do that yet.", label()));
+         else if (a.equals(KEYS)) keys();
+@@ -110,7 +132,6 @@ public final class Ask extends Activity {
+         else if (a.equals(CERT)) say(null, tr("Certificates can't be installed on this device."));
+         else if (a.equals(MORE) || i.hasExtra(TYPES) || i.hasExtra(AccountManager.KEY_ACCOUNTS)) { if (before == null) accounts(); }
+         else if (a.equals(STAY)) stay();
+-        else if (takes(i)) own();
+         else { left = open(i.getStringArrayExtra(NAMES)); next(); }
+     }
+     private AlertDialog.Builder box() { return new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert); }
+@@ -118,8 +139,27 @@ public final class Ask extends Activity {
+     private void next() {
+         if (left.isEmpty()) { String[] n = getIntent().getStringArrayExtra(NAMES); setResult(RESULT_OK, answer(n == null ? new String[0] : n)); finish(); return; }
+         Group g = left.remove(0);
+-        Browse.show(box().setMessage(g.asks(label())).setCancelable(false)
+-            .setPositiveButton(tr("Allow"), (x, w) -> { g.allow(); next(); }).setNegativeButton(tr("Don't allow"), (x, w) -> { g.refused(g.refused() + 1); next(); }));
++        if (g == BACKGROUND) { if (group("LOCATION").allowed()) startActivityForResult(Rights.page("LOCATION"), PLACE); else next(); return; }
++        LinearLayout l = new LinearLayout(this);
++        l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(16), dp(20), dp(16), dp(8));
++        ImageView i = new ImageView(this); i.setImageDrawable(getDrawable(g.icon())); i.setColorFilter(Browse.BLUE);
++        TextView t = new TextView(this); t.setText(g.asks(label())); t.setTextSize(18); t.setTextColor(Browse.INK); t.setGravity(android.view.Gravity.CENTER); t.setPadding(dp(8), dp(12), dp(8), dp(12));
++        l.addView(i, new LinearLayout.LayoutParams(-1, dp(28))); l.addView(t);
++        ScrollView all = new ScrollView(this); all.addView(l);
++        AlertDialog d = box().setView(all).setCancelable(false).create();
++        if (g.used()) { choice(l, d, tr("While using the app"), () -> g.allow()); choice(l, d, tr("Only this time"), () -> g.allow(false)); } else choice(l, d, tr("Allow"), () -> g.allow());
++        choice(l, d, g.refused() == 0 ? tr("Don't allow") : tr("Don't allow & don't ask again"), () -> g.refused(g.refused() + 1));
++        d.show();
++    }
++    private static final int PLACE = 2;
++    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
++    private void choice(LinearLayout l, AlertDialog d, String name, Runnable r) {
++        Button b = new Button(this);
++        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x331f57c3), Browse.round(Browse.LIGHT, dp(14)), null)); b.setStateListAnimator(null);
++        b.setText(name); b.setAllCaps(false); b.setTextSize(16); b.setTextColor(Browse.BLUE);
++        b.setOnClickListener(v -> { if (!d.isShowing()) return; d.dismiss(); r.run(); next(); });
++        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(48)); p.bottomMargin = dp(8);
++        l.addView(b, p);
+     }
+     private void role(String r) {
+         if (Roles.held(r)) { setResult(RESULT_OK); finish(); return; }
+@@ -128,16 +168,6 @@ public final class Ask extends Activity {
+         Browse.show(box().setTitle(r.equals(Roles.SMS) ? tr("Set {0} as your default SMS app?", label()) : tr("Set {0} as your default phone app?", label())).setMessage(tr("This app will be able to use SMS, contacts and call logs on this device.") + (old == null ? "" : "\n\n" + tr("Current default: {0}", old)))
+             .setPositiveButton(tr("Set as default"), (x, w) -> { Roles.give(r, Pm.get().app.packageName); setResult(RESULT_OK); finish(); }).setNegativeButton(tr("Cancel"), (x, w) -> finish()).setOnCancelListener(x -> finish()));
+     }
+-    private void special(Object[] s) {
+-        String p = Pm.get().app.packageName, n = label(), t; int op = (Integer) s[2];
+-        switch ((String) s[1]) {
+-            case "PACKAGE_USAGE_STATS": t = tr("Allow {0} to see which apps are used and when?", n); break;
+-            case "SYSTEM_ALERT_WINDOW": t = tr("Allow {0} to display over other apps?", n); break;
+-            case "WRITE_SETTINGS": t = tr("Allow {0} to change the settings of this device?", n); break;
+-            default: t = tr("Allow {0} to install other apps?", n);
+-        }
+-        Browse.show(box().setMessage(t).setPositiveButton(tr("Allow"), (x, w) -> { Ops.get().mode(op, p, AppOpsManager.MODE_ALLOWED); finish(); }).setNegativeButton(tr("Don't allow"), (x, w) -> { Ops.get().mode(op, p, AppOpsManager.MODE_ERRORED); finish(); }).setOnCancelListener(x -> finish()));
+-    }
+     /** VpnService.prepare: nothing works without this yes, and an app that had it before loses it. */
+     private void vpn() {
+         if (Vpn.held()) { setResult(RESULT_OK); finish(); return; }
+@@ -197,6 +227,7 @@ public final class Ask extends Activity {
+         }, null);
+     }
+     @Override protected void onActivityResult(int req, int code, Intent d) {
++        if (req == PLACE) { if (!BACKGROUND.allowed()) BACKGROUND.refused(BACKGROUND.refused() + 1); next(); return; }
+         String n = d == null ? null : d.getStringExtra(AccountManager.KEY_ACCOUNT_NAME), t = d == null ? null : d.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE);
+         Account a = code == RESULT_OK && n != null && t != null ? new Account(n, t) : null;
+         // not every page says who has come in there
+@@ -240,13 +271,4 @@ public final class Ask extends Activity {
+         if (Prefs.stays(Pm.get().app.packageName)) { setResult(RESULT_OK); finish(); return; }
+         Browse.show(box().setMessage(tr("Let {0} always run in the background?", label())).setPositiveButton(tr("Allow"), (x, w) -> { Prefs.stays(true); setResult(RESULT_OK); finish(); }).setNegativeButton(tr("Don't allow"), (x, w) -> finish()).setOnCancelListener(x -> finish()));
+     }
+-    /** What the app may, to change it: the page of the app in the settings */
+-    private void own() {
+-        ArrayList<Group> l = new ArrayList<>();
+-        for (Group g : GROUPS) if (g.wanted()) l.add(g);
+-        String[] n = new String[l.size() + 1]; boolean[] on = new boolean[n.length];
+-        n[l.size()] = tr("Always run in the background"); on[l.size()] = Prefs.stays(Pm.get().app.packageName);
+-        for (int i = 0; i < l.size(); i++) { n[i] = l.get(i).label(); on[i] = l.get(i).allowed(); }
+-        Browse.show(box().setTitle(label()).setMultiChoiceItems(n, on, (x, i, c) -> { if (i == l.size()) Prefs.stays(c); else if (c) l.get(i).allow(); else l.get(i).take(); }).setPositiveButton(tr("Done"), (x, w) -> finish()).setOnCancelListener(x -> finish()));
+-    }
+ }
 diff --git a/java/tinydroid/Atm.java b/java/tinydroid/Atm.java
-index 6bca34a..aaf3cc7 100644
+index 6bca34a..e3aacc3 100644
 --- a/java/tinydroid/Atm.java
 +++ b/java/tinydroid/Atm.java
 @@ -99,8 +99,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
@@ -634,6 +923,15 @@ index 6bca34a..aaf3cc7 100644
      /** What the activity with these windows knows about the device */
      Configuration config(IBinder t) { Act a = of(t); return a == null || a.cfg == null ? Boot.config() : a.cfg; }
  
+@@ -399,6 +401,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
+             if (of(to) == null || Ask.open(i.getStringArrayExtra(Ask.NAMES)).isEmpty()) { permissions(i, of(to), req, who); return 0; }
+             return start(new Intent(i).setPackage(null).setComponent(new ComponentName("android", "tinydroid.Ask")), null, to, req, who == null ? "@android:requestPermissions:" : who, wish);
+         }
++        Apps.App its = Rights.other(i);
++        if (its != null) { leave("open " + its.file + " " + i.toUri(Intent.URI_INTENT_SCHEME)); return 0; }
+         // the page has another name here, so the intent says what it is about
+         if (i.getComponent() != null && Vpn.ASK.equals(i.getComponent().getClassName())) return start(new Intent(Vpn.ASK).setComponent(new ComponentName("android", "tinydroid.Ask")), null, to, req, who, wish);
+         if (i.getComponent() != null && Ask.RECORD.equals(i.getComponent().getClassName())) return start(new Intent(Ask.RECORD).setComponent(new ComponentName("android", "tinydroid.Ask")), null, to, req, who, wish);
 diff --git a/java/tinydroid/Fold.java b/java/tinydroid/Fold.java
 new file mode 100644
 index 0000000..b80e0d1
@@ -728,11 +1026,45 @@ index 0000000..b80e0d1
 +        return new WindowLayoutInfo(Collections.singletonList(new FoldingFeature(r, FoldingFeature.TYPE_FOLD, angle < FLAT ? FoldingFeature.STATE_HALF_OPENED : FoldingFeature.STATE_FLAT)));
 +    }
 +}
+diff --git a/java/tinydroid/Ops.java b/java/tinydroid/Ops.java
+index 0a50fbc..b3ee27c 100644
+--- a/java/tinydroid/Ops.java
++++ b/java/tinydroid/Ops.java
+@@ -64,6 +64,8 @@ public abstract class Ops extends IAppOpsService.Stub {
+         Integer m = set().get(p + " " + AppOpsManager.opToSwitch(op));
+         return m != null ? m : plain(op, p);
+     }
++    /** For what has a page with a switch: is it on? */
++    boolean has(int op, String p) { int m = mode(op, p); return m == AppOpsManager.MODE_ALLOWED || m == AppOpsManager.MODE_DEFAULT && Pm.get().perm(AppOpsManager.opToPermission(op), p) == 0; }
+     /** @param mode -1: as if nobody had ever said anything */
+     void mode(int op, String p, int mode) {
+         int s = AppOpsManager.opToSwitch(op);
 diff --git a/java/tinydroid/Pm.java b/java/tinydroid/Pm.java
-index 176037a..13b8a86 100644
+index 176037a..0cbd949 100644
 --- a/java/tinydroid/Pm.java
 +++ b/java/tinydroid/Pm.java
-@@ -250,12 +250,13 @@ public abstract class Pm extends IPackageManager.Stub {
+@@ -171,7 +171,7 @@ public abstract class Pm extends IPackageManager.Stub {
+         switch (p.startsWith("android.permission.") ? p.substring(19) : "") {
+             case "READ_CONTACTS": case "WRITE_CONTACTS": case "GET_ACCOUNTS": case "READ_CALENDAR": case "WRITE_CALENDAR": case "SEND_SMS": case "RECEIVE_SMS": case "READ_SMS": case "ACCESS_FINE_LOCATION": case "ACCESS_COARSE_LOCATION": case "ACCESS_BACKGROUND_LOCATION": case "READ_CALL_LOG": case "WRITE_CALL_LOG": case "PROCESS_OUTGOING_CALLS": case "READ_PHONE_STATE": case "READ_PHONE_NUMBERS": case "CALL_PHONE": case "ANSWER_PHONE_CALLS": case "RECORD_AUDIO": case "ACTIVITY_RECOGNITION": case "CAMERA": case "BODY_SENSORS": return true;
+             case "READ_EXTERNAL_STORAGE": case "WRITE_EXTERNAL_STORAGE": case "ACCESS_MEDIA_LOCATION": return true;
+-            case "SYSTEM_ALERT_WINDOW": case "WRITE_SETTINGS": case "PACKAGE_USAGE_STATS": case "REQUEST_INSTALL_PACKAGES": return true;
++            case "SYSTEM_ALERT_WINDOW": case "WRITE_SETTINGS": case "PACKAGE_USAGE_STATS": case "REQUEST_INSTALL_PACKAGES": case "MANAGE_EXTERNAL_STORAGE": return true;
+         }
+         return false;
+     }
+@@ -181,8 +181,9 @@ public abstract class Pm extends IPackageManager.Stub {
+         PackageParser.Package p = pkg(pkg);
+         if (p == null) return -1;
+         if ("android".equals(pkg) || p == app && Probe.may(name)) return 0;
+-        // the shared storage is open to every app that asks for it
+-        if (dangerous(name) && !name.endsWith("_EXTERNAL_STORAGE") && !name.endsWith("MEDIA_LOCATION")) return granted.contains(name) ? 0 : -1;
++        // an app from before Android 6 never asks for the shared storage
++        boolean old = p.applicationInfo.targetSdkVersion < 23 && (name.endsWith("D_EXTERNAL_STORAGE") || name.endsWith("WRITE_EXTERNAL_STORAGE"));
++        if (dangerous(name) && !old) return granted.contains(name) ? 0 : -1;
+         return p.requestedPermissions.contains(name) ? 0 : -1;
+     }
+     public int checkPermission(String perm, String pkg, int user) { return perm(perm, pkg); }
+@@ -250,12 +251,13 @@ public abstract class Pm extends IPackageManager.Stub {
      /** With a SIM card this is a phone, without one a tablet: apps that want a number ask for it. */
      private static final String[] PHONE = { "android.hardware.telephony", "android.hardware.telephony.gsm" };
      private static boolean phone() { return "READY".equals(android.os.SystemProperties.get("gsm.sim.state")); }
@@ -747,11 +1079,30 @@ index 176037a..13b8a86 100644
          for (String s : n) { FeatureInfo f = new FeatureInfo(); f.name = s; l.add(f); }
          FeatureInfo gl = new FeatureInfo(); gl.reqGlEsVersion = 0x30000; l.add(gl);
          return new ParceledListSlice<>(l);
+@@ -279,8 +281,8 @@ public abstract class Pm extends IPackageManager.Stub {
+     public InstallSourceInfo getInstallSourceInfo(String n) { try { String f = getInstallerPackageName(n); return new InstallSourceInfo(f, null, null, f); } catch (IllegalArgumentException e) { return null; } }
+     public IPackageInstaller getPackageInstaller() { return Installer.get(); }
+     /** Every time somebody is asked, so nobody has to allow it beforehand. */
+-    /** Whoever wants to install something is asked each time, so an app may try unless somebody has said no on its page. */
+-    public boolean canRequestPackageInstalls(String n, int user) { return app != null && app.requestedPermissions.contains("android.permission.REQUEST_INSTALL_PACKAGES") && Ops.get().mode(android.app.AppOpsManager.OP_REQUEST_INSTALL_PACKAGES, app.packageName) != android.app.AppOpsManager.MODE_ERRORED; }
++    /** As on a phone: not before somebody has said so on its page. (Whoever installs something without asking this is asked about it each time.) */
++    public boolean canRequestPackageInstalls(String n, int user) { return app != null && app.requestedPermissions.contains("android.permission.REQUEST_INSTALL_PACKAGES") && Ops.get().has(android.app.AppOpsManager.OP_REQUEST_INSTALL_PACKAGES, app.packageName); }
+     public int getInstallLocation() { return 0; }
+     public String getServicesSystemSharedLibraryPackageName() { return "android"; }
+     public String getSharedSystemSharedLibraryPackageName() { return "android"; }
 diff --git a/java/tinydroid/Prefs.java b/java/tinydroid/Prefs.java
-index 3218f44..276ace7 100644
+index 3218f44..ecd190e 100644
 --- a/java/tinydroid/Prefs.java
 +++ b/java/tinydroid/Prefs.java
-@@ -164,6 +164,10 @@ public final class Prefs {
+@@ -77,6 +77,7 @@ public final class Prefs {
+     /** May this app go on in the background? (PowerManager.isIgnoringBatteryOptimizations) */
+     static boolean stays(String pkg) { return get("background." + pkg, "0").equals("1"); }
+     static void stays(boolean on) { put(own("background"), on ? "1" : null); }
++    static void gone(String pkg) { put("background." + pkg, null); }
+     static void held(int r) { put(own("rotate"), r == 0 ? null : "" + r); }
+     /** From the window. The first time it says how one gets out again. */
+     static void full(String v) {
+@@ -164,6 +165,10 @@ public final class Prefs {
          Sys.host("game " + (on ? 1 : 0));
      }
  
@@ -762,6 +1113,219 @@ index 3218f44..276ace7 100644
      /** The app is known: what was chosen for it, and what it needs. */
      static void begin() {
          String s = android.os.SystemProperties.get("tinydroid.rotate", "");
+diff --git a/java/tinydroid/Rights.java b/java/tinydroid/Rights.java
+new file mode 100644
+index 0000000..d95920d
+--- /dev/null
++++ b/java/tinydroid/Rights.java
+@@ -0,0 +1,164 @@
++package tinydroid;
++
++import android.app.*;
++import android.content.*;
++import android.content.pm.PackageParser;
++import android.content.res.ColorStateList;
++import android.graphics.drawable.*;
++import android.os.*;
++import android.view.*;
++import android.widget.*;
++import java.util.*;
++
++import static tinydroid.Sys.tr;
++
++/** The pages of an app in the settings of a phone: what it may, each permission with all that can be said about it, and a page with a switch for what no app gets by asking. */
++public final class Rights extends Activity {
++    static final String PAGE = "tinydroid.Rights";
++    private static final String OWN = "android.settings.APPLICATION_DETAILS_SETTINGS", UNUSED = "android.intent.action.AUTO_REVOKE_PERMISSIONS", STAYS = "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS", GROUP = "group";
++    /** What has a page with a switch: the page, the permission that the app has to name for it, the operation */
++    private static final Object[][] SPECIAL = {
++        { "android.settings.action.MANAGE_OVERLAY_PERMISSION", "SYSTEM_ALERT_WINDOW", AppOpsManager.OP_SYSTEM_ALERT_WINDOW },
++        { "android.settings.action.MANAGE_WRITE_SETTINGS", "WRITE_SETTINGS", AppOpsManager.OP_WRITE_SETTINGS },
++        { "android.settings.MANAGE_UNKNOWN_APP_SOURCES", "REQUEST_INSTALL_PACKAGES", AppOpsManager.OP_REQUEST_INSTALL_PACKAGES },
++        { "android.settings.USAGE_ACCESS_SETTINGS", "PACKAGE_USAGE_STATS", AppOpsManager.OP_GET_USAGE_STATS },
++        { "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", "MANAGE_EXTERNAL_STORAGE", AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE },
++        { "android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION", "MANAGE_EXTERNAL_STORAGE", AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE },
++    };
++    private static Object[] special(Intent i) { for (Object[] s : SPECIAL) if (s[0].equals(i.getAction()) && wants(s)) return s; return null; }
++    private static boolean wants(Object[] s) { return Pm.get().app != null && Pm.get().app.requestedPermissions.contains("android.permission." + s[1]); }
++    /** The app that an intent for one of these pages is about */
++    private static String about(Intent i) {
++        String a = String.valueOf(i.getAction());
++        boolean one = a.equals(OWN) || a.equals(UNUSED);
++        for (Object[] s : SPECIAL) one |= s[0].equals(a);
++        return one && i.getData() != null && "package".equals(i.getScheme()) ? i.getData().getSchemeSpecificPart() : null;
++    }
++    /** Another app than the one that runs: its page opens where it runs itself. */
++    static Apps.App other(Intent i) { String p = about(i); return p == null || Pm.get().app == null || p.equals(Pm.get().app.packageName) ? null : Apps.find(p); }
++    static boolean takes(Intent i) {
++        PackageParser.Package p = Pm.get().app;
++        String a = String.valueOf(i.getAction());
++        return p != null && (a.equals(STAYS) || other(i) != null || special(i) != null || (a.equals(OWN) || a.equals(UNUSED)) && p.packageName.equals(about(i)));
++    }
++    static Intent page(String group) { return new Intent().setComponent(new ComponentName("android", PAGE)).putExtra(GROUP, group); }
++
++    private LinearLayout page;
++    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
++    private TextView text(String s, float sp, int color) { TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); t.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START); return t; }
++    private String label() { return String.valueOf(Pm.get().app.applicationInfo.loadLabel(getPackageManager())); }
++
++    @Override protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(-1);
++        Object[] s = special(getIntent());
++        Ask.Group g = Ask.group(getIntent().getStringExtra(GROUP));
++        TextView title = text(g != null ? g.label() : s != null ? name(s) : tr("App info"), 20, -1);
++        title.setGravity(Gravity.CENTER_VERTICAL); title.setBackgroundColor(Browse.DEEP); title.setPaddingRelative(dp(20), dp(24), dp(20), 0);
++        root.addView(title, new LinearLayout.LayoutParams(-1, dp(80)));
++        page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setPadding(0, 0, 0, dp(24));
++        ScrollView all = new ScrollView(this); all.addView(page);
++        root.addView(all, new LinearLayout.LayoutParams(-1, 0, 1));
++        setContentView(root);
++    }
++    /** What another page or `pm grant` has changed meanwhile shows, too. */
++    @Override protected void onResume() {
++        super.onResume();
++        page.removeAllViews();
++        Object[] s = special(getIntent());
++        Ask.Group g = Ask.group(getIntent().getStringExtra(GROUP));
++        head();
++        if (g != null) group(g); else if (s != null) special(s); else own();
++    }
++    private void head() {
++        LinearLayout l = new LinearLayout(this);
++        l.setGravity(Gravity.CENTER_VERTICAL); l.setPadding(dp(20), dp(16), dp(20), dp(12));
++        ImageView i = new ImageView(this); i.setImageDrawable(Pm.get().app.applicationInfo.loadIcon(getPackageManager()));
++        l.addView(i, new LinearLayout.LayoutParams(dp(44), dp(44)));
++        LinearLayout t = new LinearLayout(this); t.setOrientation(LinearLayout.VERTICAL); t.setPaddingRelative(dp(16), 0, 0, 0);
++        String v = Pm.get().app.mVersionName;
++        t.addView(text(label(), 18, Browse.INK)); t.addView(text(Pm.get().app.packageName + (v == null ? "" : " " + v), 13, Browse.SOFT));
++        l.addView(t); page.addView(l);
++    }
++    private void part(String s) { TextView t = text(s, 14, Browse.BLUE); t.setPadding(dp(20), dp(16), dp(20), dp(4)); page.addView(t); }
++    private void row(Drawable icon, String name, String about, Intent to) {
++        LinearLayout r = new LinearLayout(this), t = new LinearLayout(this);
++        r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(dp(20), dp(10), dp(20), dp(10)); t.setOrientation(LinearLayout.VERTICAL);
++        r.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1f1f57c3), null, new ColorDrawable(-1)));
++        if (icon != null) { ImageView i = new ImageView(this); i.setImageDrawable(icon); i.setColorFilter(Browse.SOFT); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(24), dp(24)); p.setMarginEnd(dp(20)); r.addView(i, p); }
++        t.addView(text(name, 16, Browse.INK)); t.addView(text(about, 13, Browse.SOFT));
++        r.addView(t); r.setContentDescription(name + ", " + about); r.setOnClickListener(v -> startActivity(to));
++        page.addView(r);
++    }
++    private void turn(String name, boolean on, java.util.function.Consumer<Boolean> set) {
++        Switch w = new Switch(this);
++        w.setText(name); w.setTextSize(16); w.setTextColor(Browse.INK); w.setPadding(dp(20), dp(14), dp(20), dp(14)); w.setChecked(on);
++        w.setOnCheckedChangeListener((v, c) -> set.accept(c));
++        page.addView(w, new LinearLayout.LayoutParams(-1, -2));
++    }
++
++    private void own() {
++        List<Ask.Group> l = new ArrayList<>();
++        for (Ask.Group g : Ask.GROUPS) if (g.wanted()) l.add(g);
++        part(tr("Permissions"));
++        if (l.isEmpty()) { TextView t = text(tr("No permissions requested"), 14, Browse.SOFT); t.setPadding(dp(20), dp(8), dp(20), dp(8)); page.addView(t); }
++        for (Ask.Group g : l) row(getDrawable(g.icon()), g.label(), says(g), page(g.name));
++        part(tr("Special access"));
++        Set<Object> seen = new HashSet<>();
++        for (Object[] s : SPECIAL) if (wants(s) && seen.add(s[1])) row(null, name(s), on(s) ? tr("Allowed") : tr("Not allowed"), new Intent((String) s[0]).setComponent(new ComponentName("android", PAGE)));
++        turn(tr("Always run in the background"), Prefs.stays(Pm.get().app.packageName), Prefs::stays);
++    }
++    private static String says(Ask.Group g) {
++        if (!g.allowed()) return tr("Not allowed");
++        if (!g.used()) return tr("Allowed");
++        if (!g.kept()) return tr("Allowed this time");
++        return g.name.equals("LOCATION") && Ask.BACKGROUND.allowed() ? tr("Allowed all the time") : tr("Allowed only while in use");
++    }
++
++    // ---- one permission ----
++    private void group(Ask.Group g) {
++        part(tr("Access for this app"));
++        RadioGroup r = new RadioGroup(this); r.setPadding(dp(14), 0, dp(20), 0);
++        Ask.Group far = g.name.equals("LOCATION") && Ask.BACKGROUND.wanted() ? Ask.BACKGROUND : null;
++        boolean all = far != null && far.allowed(), kept = g.kept();
++        if (far != null) choice(r, tr("Allow all the time"), all, () -> { g.allow(); far.allow(); });
++        choice(r, g.used() ? tr("Allow only while using the app") : tr("Allow"), kept && !all, () -> { if (far != null) far.take(); g.allow(); });
++        // as long as nobody has said no, that is how it is
++        if (g.used()) choice(r, tr("Ask every time"), !kept && !all && g.refused() == 0, () -> { if (far != null) far.take(); g.take(); g.refused(0); });
++        choice(r, tr("Don't allow"), !kept && !all && !(g.used() && g.refused() == 0), () -> { if (far != null) far.take(); g.take(); g.refused(Math.max(1, g.refused())); });
++        page.addView(r);
++    }
++    private void choice(RadioGroup r, String name, boolean on, Runnable set) {
++        RadioButton b = new RadioButton(this);
++        b.setText(name); b.setTextSize(16); b.setTextColor(Browse.INK); b.setPadding(dp(16), dp(12), 0, dp(12)); b.setId(View.generateViewId());
++        r.addView(b, new RadioGroup.LayoutParams(-1, -2));
++        if (on) r.check(b.getId());
++        b.setOnClickListener(v -> set.run());
++    }
++
++    // ---- one switch ----
++    private static String name(Object[] s) {
++        switch ((String) s[1]) {
++            case "SYSTEM_ALERT_WINDOW": return tr("Display over other apps");
++            case "WRITE_SETTINGS": return tr("Modify system settings");
++            case "REQUEST_INSTALL_PACKAGES": return tr("Install unknown apps");
++            case "PACKAGE_USAGE_STATS": return tr("Usage access");
++            default: return tr("All files access");
++        }
++    }
++    private static boolean on(Object[] s) { return Ops.get().has((Integer) s[2], Pm.get().app.packageName); }
++    private void special(Object[] s) {
++        String w, t;
++        switch ((String) s[1]) {
++            case "SYSTEM_ALERT_WINDOW": w = tr("Allow display over other apps"); t = tr("Allow this app to display on top of other apps you're using. This app will be able to see where you tap or change what's displayed on the screen."); break;
++            case "WRITE_SETTINGS": w = tr("Allow modifying system settings"); t = tr("This permission allows an app to modify system settings."); break;
++            case "REQUEST_INSTALL_PACKAGES": w = tr("Allow from this source"); t = tr("Your device and personal data are more vulnerable to attack by unknown apps."); break;
++            case "PACKAGE_USAGE_STATS": w = tr("Permit usage access"); t = tr("Usage access allows an app to track what other apps you're using and how often."); break;
++            default: w = tr("Allow access to manage all files"); t = tr("Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, the app may access files without your explicit knowledge.");
++        }
++        turn(w, on(s), c -> Ops.get().mode((Integer) s[2], Pm.get().app.packageName, c ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_ERRORED));
++        TextView x = text(t, 14, Browse.SOFT); x.setPadding(dp(20), dp(8), dp(20), dp(8)); page.addView(x);
++    }
++}
+diff --git a/java/tinydroid/Roles.java b/java/tinydroid/Roles.java
+index c32dab3..4a16911 100644
+--- a/java/tinydroid/Roles.java
++++ b/java/tinydroid/Roles.java
+@@ -37,8 +37,7 @@ public abstract class Roles extends IRoleManager.Stub {
+             Apps.write(FILE, String.join("\n", l).getBytes());
+         }
+         // the app could do nothing with it otherwise
+-        if (pkg != null && pkg.equals(Pm.get().app.packageName)) for (Ask.Group g : Ask.GROUPS) if (!g.name.equals("CALENDAR")) g.allow();
+-        if (pkg != null && pkg.equals(Pm.get().app.packageName)) Ask.PHONE.allow();
++        if (pkg != null && pkg.equals(Pm.get().app.packageName)) for (String g : new String[] { "CONTACTS", "SMS", "CALL_LOG", "PHONE" }) Ask.group(g).allow();
+         for (IOnRoleHoldersChangedListener e : ears) try { e.onRoleHoldersChanged(role, 0); } catch (RemoteException x) { }
+         if (SMS.equals(role)) Am.get().tell(new Intent("android.provider.action.DEFAULT_SMS_PACKAGE_CHANGED").putExtra("android.provider.extra.IS_DEFAULT_SMS_APP", pkg != null));
+     }
+diff --git a/java/tinydroid/Store.java b/java/tinydroid/Store.java
+index fdc1071..8240c31 100644
+--- a/java/tinydroid/Store.java
++++ b/java/tinydroid/Store.java
+@@ -178,14 +178,14 @@ public final class Store {
+     // ---- screens of the system, which run in the process of the app ----
+     static boolean ours(String cls) { return cls.startsWith("tinydroid."); }
+     /** Those that can be asked for by name */
+-    private static final List<String> SCREENS = Arrays.asList("tinydroid.Pick", "tinydroid.Downloads", "tinydroid.Paper", "tinydroid.Share", "tinydroid.Allow", "tinydroid.Ask", "tinydroid.Crop", "tinydroid.Whom", "tinydroid.Install", Place.PAGE, KeyPage.PAGE);
++    private static final List<String> SCREENS = Arrays.asList("tinydroid.Pick", "tinydroid.Downloads", "tinydroid.Paper", "tinydroid.Share", "tinydroid.Allow", "tinydroid.Ask", Rights.PAGE, "tinydroid.Crop", "tinydroid.Whom", "tinydroid.Install", Place.PAGE, KeyPage.PAGE);
+     static ActivityInfo screen(String cls) {
+         ActivityInfo a = new ActivityInfo();
+         ApplicationInfo p = a.applicationInfo = new ApplicationInfo();
+         // without a source of its own it gets the resources of the framework and nothing else
+         p.packageName = a.packageName = "android"; p.processName = a.processName = Pm.get().app.applicationInfo.processName; p.uid = Pm.UID; p.targetSdkVersion = 30; p.minSdkVersion = 30; p.dataDir = p.credentialProtectedDataDir = p.deviceProtectedDataDir = "/data/system"; p.enabled = true; p.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_SUPPORTS_RTL;
+         a.name = cls; a.enabled = a.exported = true; a.nonLocalizedLabel = p.nonLocalizedLabel = tr("Files");
+-        a.theme = !cls.equals("tinydroid.Pick") && !cls.equals("tinydroid.Downloads") && !cls.equals("tinydroid.Crop") && !cls.equals(Place.PAGE) && !cls.equals(KeyPage.PAGE) ? android.R.style.Theme_Translucent_NoTitleBar : android.R.style.Theme_Material_Light_NoActionBar;
++        a.theme = !cls.equals("tinydroid.Pick") && !cls.equals("tinydroid.Downloads") && !cls.equals("tinydroid.Crop") && !cls.equals(Place.PAGE) && !cls.equals(Rights.PAGE) && !cls.equals(KeyPage.PAGE) ? android.R.style.Theme_Translucent_NoTitleBar : android.R.style.Theme_Material_Light_NoActionBar;
+         a.softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+         // where the language is chosen everything is written anew in it
+         a.configChanges = cls.equals(Place.PAGE) ? ~(ActivityInfo.CONFIG_LOCALE | ActivityInfo.CONFIG_LAYOUT_DIRECTION) : -1;
+@@ -196,6 +196,7 @@ public final class Store {
+         String a = i.getAction(), p = i.getPackage(), t = type != null ? type : i.getType();
+         if (i.getComponent() != null) { String c = i.getComponent().getClassName(); return SCREENS.contains(c) ? c : c.equals(Ask.CHOOSER) || c.equals(Vpn.ASK) || c.equals(Ask.RECORD) ? "tinydroid.Ask" : null; }
+         if (Ask.takes(i)) return "tinydroid.Ask";
++        if (Rights.takes(i)) return Rights.PAGE;
+         if (p == null && Whom.takes(i, type)) return "tinydroid.Whom";
+         if (Place.takes(a)) return Place.PAGE;
+         if (a != null && Install.takes(a, i, t)) return "tinydroid.Install";
 diff --git a/java/tinydroid/Sys.java b/java/tinydroid/Sys.java
 index 75c3a39..8f3099e 100644
 --- a/java/tinydroid/Sys.java
@@ -787,3 +1351,408 @@ index 752cad2..ea077a2 100644
      }
      /** The place that a window lies on has another size now. */
      void moved(Win w, boolean draws, android.content.res.Configuration c) {
+diff --git a/lang/id.txt b/lang/id.txt
+index c40516d..a605ce7 100644
+--- a/lang/id.txt
++++ b/lang/id.txt
+@@ -580,18 +580,6 @@ Buka di browser komputer
+ 
+ # ---- What an app may do ----
+ 
+-Contacts
+-Kontak
+-
+-Calendar
+-Kalender
+-
+-SMS
+-SMS
+-
+-Call logs
+-Log panggilan
+-
+ Allow {0} to access your contacts?
+ Izinkan {0} mengakses kontak?
+ 
+@@ -604,17 +592,119 @@ Izinkan {0} mengirim dan melihat SMS?
+ Allow {0} to access your phone call logs?
+ Izinkan {0} mengakses log panggilan telepon?
+ 
+-Allow {0} to see which apps are used and when?
+-Izinkan {0} melihat aplikasi mana yang dipakai dan kapan?
++Allow {0} to access this device's location?
++Izinkan {0} mengakses lokasi perangkat ini?
++
++Allow {0} to take pictures and record video?
++Izinkan {0} mengambil gambar dan merekam video?
++
++Allow {0} to record audio?
++Izinkan {0} merekam audio?
++
++Allow {0} to make and manage phone calls?
++Izinkan {0} melakukan dan mengelola panggilan telepon?
++
++Allow {0} to access photos and media on your device?
++Izinkan {0} mengakses foto dan media di perangkat Anda?
++
++Allow {0} to access sensor data about your vital signs?
++Izinkan {0} mengakses data sensor tentang tanda vital Anda?
++
++Allow {0} to access your physical activity?
++Izinkan {0} mengakses aktivitas fisik Anda?
++
++While using the app
++Saat aplikasi digunakan
++
++Only this time
++Hanya kali ini
++
++Don't allow & don't ask again
++Jangan izinkan & jangan tanya lagi
++
++App info
++Info aplikasi
++
++Permissions
++Izin
++
++No permissions requested
++Tidak ada izin yang diminta
++
++Special access
++Akses khusus
++
++Allowed
++Diizinkan
++
++Not allowed
++Tidak diizinkan
++
++Allowed this time
++Diizinkan kali ini
++
++Allowed all the time
++Diizinkan sepanjang waktu
++
++Allowed only while in use
++Diizinkan hanya saat digunakan
++
++Access for this app
++Akses untuk aplikasi ini
++
++Allow all the time
++Izinkan sepanjang waktu
++
++Allow only while using the app
++Izinkan hanya saat aplikasi digunakan
++
++Ask every time
++Selalu tanya
++
++Display over other apps
++Tampilkan di atas aplikasi lain
++
++Modify system settings
++Ubah setelan sistem
++
++Install unknown apps
++Instal aplikasi tidak dikenal
++
++Usage access
++Akses penggunaan
++
++All files access
++Akses semua file
++
++Allow display over other apps
++Izinkan tampil di atas aplikasi lain
++
++Allow this app to display on top of other apps you're using. This app will be able to see where you tap or change what's displayed on the screen.
++Izinkan aplikasi ini tampil di atas aplikasi lain yang sedang Anda gunakan. Aplikasi ini dapat melihat tempat Anda mengetuk atau mengubah apa yang tampil di layar.
++
++Allow modifying system settings
++Izinkan mengubah setelan sistem
++
++This permission allows an app to modify system settings.
++Izin ini memungkinkan aplikasi mengubah setelan sistem.
++
++Allow from this source
++Izinkan dari sumber ini
++
++Your device and personal data are more vulnerable to attack by unknown apps.
++Perangkat dan data pribadi Anda lebih rentan terhadap serangan oleh aplikasi yang tidak dikenal.
++
++Permit usage access
++Izinkan akses penggunaan
+ 
+-Allow {0} to display over other apps?
+-Izinkan {0} tampil di atas aplikasi lain?
++Usage access allows an app to track what other apps you're using and how often.
++Akses penggunaan memungkinkan aplikasi melacak aplikasi lain yang Anda gunakan dan seberapa sering.
+ 
+-Allow {0} to change the settings of this device?
+-Izinkan {0} mengubah setelan perangkat ini?
++Allow access to manage all files
++Izinkan akses untuk mengelola semua file
+ 
+-Allow {0} to install other apps?
+-Izinkan {0} memasang aplikasi lain?
++Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, the app may access files without your explicit knowledge.
++Izinkan aplikasi ini membaca, mengubah, dan menghapus semua file di perangkat ini atau di penyimpanan yang terhubung. Jika diizinkan, aplikasi dapat mengakses file tanpa sepengetahuan Anda.
+ 
+ Let {0} always run in the background?
+ Izinkan {0} selalu berjalan di latar belakang?
+diff --git a/lang/zh-CN.txt b/lang/zh-CN.txt
+index 093057f..95faedf 100644
+--- a/lang/zh-CN.txt
++++ b/lang/zh-CN.txt
+@@ -580,18 +580,6 @@ Open in the computer's browser
+ 
+ # ---- What an app may do ----
+ 
+-Contacts
+-通讯录
+-
+-Calendar
+-日历
+-
+-SMS
+-短信
+-
+-Call logs
+-通话记录
+-
+ Allow {0} to access your contacts?
+ 要允许“{0}”访问你的通讯录吗？
+ 
+@@ -604,17 +592,119 @@ Allow {0} to send and view SMS messages?
+ Allow {0} to access your phone call logs?
+ 要允许“{0}”访问你的通话记录吗？
+ 
+-Allow {0} to see which apps are used and when?
+-要允许“{0}”查看你使用过哪些应用，以及何时使用这些应用吗？
++Allow {0} to access this device's location?
++要允许“{0}”获取此设备的位置信息吗？
++
++Allow {0} to take pictures and record video?
++要允许“{0}”拍摄照片和录制视频吗？
++
++Allow {0} to record audio?
++要允许“{0}”录音吗？
++
++Allow {0} to make and manage phone calls?
++要允许“{0}”拨打电话和管理通话吗？
++
++Allow {0} to access photos and media on your device?
++要允许“{0}”访问你设备上的照片和媒体内容吗？
++
++Allow {0} to access sensor data about your vital signs?
++要允许“{0}”访问与你的生命体征相关的传感器数据吗？
++
++Allow {0} to access your physical activity?
++要允许“{0}”获取你的身体活动记录吗？
++
++While using the app
++仅在使用该应用时允许
++
++Only this time
++仅限这一次
++
++Don't allow & don't ask again
++不允许，且不再询问
++
++App info
++应用信息
++
++Permissions
++权限
++
++No permissions requested
++未请求任何权限
++
++Special access
++特殊权限
++
++Allowed
++已允许
++
++Not allowed
++不允许
++
++Allowed this time
++已允许这一次
++
++Allowed all the time
++始终允许
++
++Allowed only while in use
++仅在使用时允许
++
++Access for this app
++此应用的权限
++
++Allow all the time
++始终允许
++
++Allow only while using the app
++仅在使用该应用时允许
++
++Ask every time
++每次都询问
++
++Display over other apps
++显示在其他应用的上层
++
++Modify system settings
++修改系统设置
++
++Install unknown apps
++安装未知应用
++
++Usage access
++使用情况访问权限
++
++All files access
++所有文件访问权限
++
++Allow display over other apps
++允许显示在其他应用的上层
++
++Allow this app to display on top of other apps you're using. This app will be able to see where you tap or change what's displayed on the screen.
++允许此应用显示在你使用的其他应用的上层。此应用将能知道你点按的位置或更改屏幕上显示的内容。
++
++Allow modifying system settings
++允许修改系统设置
++
++This permission allows an app to modify system settings.
++此权限允许应用修改系统设置。
++
++Allow from this source
++允许来自此来源的应用
++
++Your device and personal data are more vulnerable to attack by unknown apps.
++你的设备和个人数据更容易受到未知应用的攻击。
++
++Permit usage access
++允许访问使用情况
+ 
+-Allow {0} to display over other apps?
+-要允许“{0}”显示在其他应用的上层吗？
++Usage access allows an app to track what other apps you're using and how often.
++有了使用情况访问权限，应用可以了解你在使用哪些其他应用以及使用频率。
+ 
+-Allow {0} to change the settings of this device?
+-要允许“{0}”修改此设备的设置吗？
++Allow access to manage all files
++授予所有文件的管理权限
+ 
+-Allow {0} to install other apps?
+-要允许“{0}”安装其他应用吗？
++Allow this app to read, modify and delete all files on this device or any connected storage volumes. If granted, the app may access files without your explicit knowledge.
++允许此应用读取、修改和删除此设备或任何已连接存储卷上的所有文件。如果授予该权限，应用可能会在你不知情的情况下访问文件。
+ 
+ Let {0} always run in the background?
+ 要允许“{0}”始终在后台运行吗？
+diff --git a/tests/suite/src/id/tinydroid/suite/Gallery.java b/tests/suite/src/id/tinydroid/suite/Gallery.java
+index bd8ed57..6553a46 100644
+--- a/tests/suite/src/id/tinydroid/suite/Gallery.java
++++ b/tests/suite/src/id/tinydroid/suite/Gallery.java
+@@ -34,6 +34,8 @@ final class Gallery {
+     static void all(Suite s) {
+         ContentResolver c = s.getContentResolver();
+         File d = new File("/sdcard/Pictures/Gallery");
++        // files that come by their path have no owner
++        s.test("media: the permission", () -> eq(Phonebook.ask(s, Phonebook.want(s, android.Manifest.permission.READ_EXTERNAL_STORAGE), "Allow"), "7[0]"));
+         s.test("media: questions", () -> {
+             clean(c, "Pictures/Gallery");
+             for (int i = 0; i < 6; i++) { write(new File(d, "f" + i + ".jpg"), "other " + i); new File(d, "f" + i + ".jpg").setLastModified(1500000000000L + i * 1000000L); }
+diff --git a/tests/suite/src/id/tinydroid/suite/Handset.java b/tests/suite/src/id/tinydroid/suite/Handset.java
+index 80f6f2f..66bffbf 100644
+--- a/tests/suite/src/id/tinydroid/suite/Handset.java
++++ b/tests/suite/src/id/tinydroid/suite/Handset.java
+@@ -139,7 +139,7 @@ class Handset {
+             eq(new Intent("android.settings.APP_LOCALE_SETTINGS").resolveActivity(m), null); eq(m.isAutoRevokeWhitelisted(), true);
+             Intent stay = new Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", android.net.Uri.parse("package:" + p)), own = new Intent("android.intent.action.AUTO_REVOKE_PERMISSIONS", android.net.Uri.parse("package:" + p));
+             eq(w.isIgnoringBatteryOptimizations(p), false); eq(page(s, stay, "Don't allow"), "9 0"); eq(w.isIgnoringBatteryOptimizations(p), false); eq(page(s, stay, "Allow"), "9 -1"); eq(w.isIgnoringBatteryOptimizations(p), true); eq(page(s, stay), "9 -1");
+-            eq(page(s, own, "*Always run in the background", "Done"), "9 0"); eq(w.isIgnoringBatteryOptimizations(p), false);
++            eq(page(s, own, "*Always run in the background", "\b"), "9 0"); eq(w.isIgnoringBatteryOptimizations(p), false);
+         });
+         s.test("around the device", () -> {
+             log.clear();
+diff --git a/tests/suite/src/id/tinydroid/suite/Parts.java b/tests/suite/src/id/tinydroid/suite/Parts.java
+index c31757b..a3c6a5e 100644
+--- a/tests/suite/src/id/tinydroid/suite/Parts.java
++++ b/tests/suite/src/id/tinydroid/suite/Parts.java
+@@ -119,8 +119,8 @@ class Parts {
+         s.test("what the settings allow", () -> {
+             android.app.AppOpsManager o = s.getSystemService(android.app.AppOpsManager.class); java.util.function.IntSupplier use = () -> o.unsafeCheckOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), s.getPackageName());
+             Intent q = new Intent(s, Phonebook.Request.class).putExtra("i", new Intent("android.settings.USAGE_ACCESS_SETTINGS")), over = new Intent(s, Phonebook.Request.class).putExtra("i", new Intent("android.settings.action.MANAGE_OVERLAY_PERMISSION", Uri.parse("package:" + s.getPackageName())));
+-            eq(use.getAsInt() == 0, false); eq(Phonebook.ask(s, q, "Allow"), "9 0"); eq(use.getAsInt(), 0); eq(Phonebook.ask(s, q, "Don't allow"), "9 0"); eq(use.getAsInt() == 0, false);
+-            eq(android.provider.Settings.canDrawOverlays(s), false); eq(Phonebook.ask(s, over, "Allow"), "9 0"); eq(android.provider.Settings.canDrawOverlays(s), true); eq(Phonebook.ask(s, over, "Don't allow"), "9 0"); eq(android.provider.Settings.canDrawOverlays(s), false);
++            eq(use.getAsInt() == 0, false); eq(Phonebook.ask(s, q, "*Permit usage access", "\b"), "9 0"); eq(use.getAsInt(), 0); eq(Phonebook.ask(s, q, "*Permit usage access", "\b"), "9 0"); eq(use.getAsInt() == 0, false);
++            eq(android.provider.Settings.canDrawOverlays(s), false); eq(Phonebook.ask(s, over, "*Allow display over other apps", "\b"), "9 0"); eq(android.provider.Settings.canDrawOverlays(s), true); eq(Phonebook.ask(s, over, "*Allow display over other apps", "\b"), "9 0"); eq(android.provider.Settings.canDrawOverlays(s), false);
+         });
+         s.test("widgets of an app, and which WebView there is", () -> {
+             android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(s); ComponentName me = new ComponentName(s, Widget.class); eq(m.getAppWidgetIds(me).length, 0);
+diff --git a/tests/suite/src/id/tinydroid/suite/Phonebook.java b/tests/suite/src/id/tinydroid/suite/Phonebook.java
+index f89aeaa..d494bbb 100644
+--- a/tests/suite/src/id/tinydroid/suite/Phonebook.java
++++ b/tests/suite/src/id/tinydroid/suite/Phonebook.java
+@@ -41,18 +41,21 @@ class Phonebook {
+     /** Waits until something is so, asked on the main thread. */
+     static void until(Suite s, java.util.concurrent.Callable<Boolean> c) throws Exception { for (int i = 0; i < 300; i++) { FutureTask<Boolean> f = new FutureTask<>(c); s.runOnUiThread(f); if (f.get()) return; Thread.sleep(15); } throw new AssertionError("waited for nothing"); }
+     static Paint color(int c) { Paint p = new Paint(); p.setColor(c); return p; }
+-    /** Touches the line of a list with this text. */
++    /** Touches the line of a list with this text, or the switch, also below the edge of the screen. */
+     static void row(Suite s, String t) throws Exception {
+         until(s, () -> {
+             for (android.view.View w : Touch.windows()) for (android.view.View v = Touch.find(w, t); v != null; v = v.getParent() instanceof android.view.View ? (android.view.View) v.getParent() : null)
+-                if (v.getParent() instanceof android.widget.AdapterView) { android.widget.AdapterView<?> l = (android.widget.AdapterView<?>) v.getParent(); int k = l.getPositionForView(v); return l.performItemClick(v, k, l.getItemIdAtPosition(k)); }
++                if (v instanceof android.widget.Switch) { if (!w.hasWindowFocus() || !v.isLaidOut()) return false; v.performClick(); return true; }
++                else if (v.getParent() instanceof android.widget.AdapterView) { android.widget.AdapterView<?> l = (android.widget.AdapterView<?>) v.getParent(); int k = l.getPositionForView(v); return l.performItemClick(v, k, l.getItemIdAtPosition(k)); }
+             return false;
+         });
+     }
++    static void back(Suite s) { new Instrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK); }
++    /** @param taps "*text": the line of a list; "\b": the back button */
+     static String ask(Suite s, Intent i, String... taps) throws Exception {
+         // the window of the last question has to be gone, or its buttons are touched
+         until(s, () -> s.hasWindowFocus() && Touch.windows().size() == 1);
+-        Request.got.clear(); s.runOnUiThread(() -> s.startActivity(i)); for (String t : taps) if (t.startsWith("*")) row(s, t.substring(1)); else Touch.tap(s, t); return Request.got.poll(10, TimeUnit.SECONDS); }
++        Request.got.clear(); s.runOnUiThread(() -> s.startActivity(i)); for (String t : taps) if (t.startsWith("*")) row(s, t.substring(1)); else if (t.equals("\b")) back(s); else Touch.tap(s, t); return Request.got.poll(10, TimeUnit.SECONDS); }
+     static Intent want(Suite s, String... p) { return new Intent(s, Request.class).putExtra("p", p); }
+     /** Every row, columns with a comma, rows with a line in between */
+     static String all(Suite s, Uri u, String cols, String sel, String sort, String... args) {
+@@ -116,8 +119,8 @@ class Phonebook {
+         });
+         s.test("permissions are asked for", () -> {
+             try { r.query(Contacts.CONTENT_URI, null, null, null, null); eq(1, 2); } catch (SecurityException e) { eq(e.getMessage().contains("android.permission.READ_CONTACTS"), true); }
+-            // there is no camera, so nobody is asked about it
+-            eq(ask(s, want(s, permission.CAMERA)), "7[-1]");
++            // there is no camera, but somebody is asked about it as on a phone
++            eq(ask(s, want(s, permission.CAMERA), "Only this time"), "7[0]");
+             eq(s.shouldShowRequestPermissionRationale(permission.READ_CONTACTS), false);
+             eq(ask(s, want(s, permission.READ_CONTACTS), "Don't allow"), "7[-1]"); eq(s.shouldShowRequestPermissionRationale(permission.READ_CONTACTS), true);
+             eq(ask(s, want(s, permission.READ_CONTACTS, permission.READ_CALENDAR), "Allow", "Allow"), "7[0, 0]");
+@@ -125,7 +128,7 @@ class Phonebook {
+             // the other one of the same group, without a question
+             eq(ask(s, want(s, permission.WRITE_CONTACTS, permission.WRITE_CALENDAR)), "7[0, 0]");
+             // after the second time nobody asks any more
+-            eq(ask(s, want(s, permission.READ_CALL_LOG), "Don't allow"), "7[-1]"); eq(ask(s, want(s, permission.READ_CALL_LOG), "Don't allow"), "7[-1]"); eq(ask(s, want(s, permission.READ_CALL_LOG)), "7[-1]"); eq(s.shouldShowRequestPermissionRationale(permission.READ_CALL_LOG), false);
++            eq(ask(s, want(s, permission.READ_CALL_LOG), "Don't allow"), "7[-1]"); eq(ask(s, want(s, permission.READ_CALL_LOG), "Don't allow & don't ask again"), "7[-1]"); eq(ask(s, want(s, permission.READ_CALL_LOG)), "7[-1]"); eq(s.shouldShowRequestPermissionRationale(permission.READ_CALL_LOG), false);
+         });
+         s.test("contacts", () -> {
+             eq(all(s, Contacts.CONTENT_URI, "_id", null, null), "");
+diff --git a/tests/suite/src/id/tinydroid/suite/Platform.java b/tests/suite/src/id/tinydroid/suite/Platform.java
+index 286e7f0..49f25ac 100644
+--- a/tests/suite/src/id/tinydroid/suite/Platform.java
++++ b/tests/suite/src/id/tinydroid/suite/Platform.java
+@@ -233,7 +233,7 @@ class Platform {
+             eq(Os.sysconf(OsConstants._SC_PAGESIZE), 4096L); eq(Os.sysconf(OsConstants._SC_CLK_TCK), 100L); eq(Os.sysconf(OsConstants._SC_NPROCESSORS_CONF), (long) Runtime.getRuntime().availableProcessors());
+         });
+         s.test("installer", () -> {
+-            PackageInstaller q = s.getPackageManager().getPackageInstaller(); eq(q.getMySessions().size(), 0); eq(s.getPackageManager().canRequestPackageInstalls(), true);
++            PackageInstaller q = s.getPackageManager().getPackageInstaller(); eq(q.getMySessions().size(), 0); eq(s.getPackageManager().canRequestPackageInstalls(), false);
+             java.util.concurrent.LinkedBlockingQueue<Intent> got = new java.util.concurrent.LinkedBlockingQueue<>();
+             BroadcastReceiver r = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { got.add(i); } };
+             s.registerReceiver(r, new IntentFilter("id.tinydroid.suite.INSTALL"));

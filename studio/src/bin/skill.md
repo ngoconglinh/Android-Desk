@@ -36,8 +36,30 @@ droiddesk delete 5 "test login"    number AND exact name; the device must be off
 3. Prefer `screen` to `shot`: it is cheaper and gives exact coordinates. Use `shot` to judge how something looks.
 4. Need a clean device, or must not touch the user's data? `create` one, or `copy` theirs to test with the same apps and data, and `delete` it when you finish. `copy`, `rename`, `resize` and `delete` need the device off; do not stop a device the user is using just for that, ask. At most 16 devices. Sizes: phone 720x1280@320 or 1080x2400@420, foldable 1840x2208@420, tablet 1600x2560@320 or 2560x1600@320.
 5. To film something you do: run `record` in the background with enough seconds, act, then wait for it to end by itself. Do not kill it, or the video is lost (Ctrl+C in a terminal is fine).
-6. Foldable device: `shell N "hinge 90"` (0 closed, 180 open). Rotate: `shell N "rotate 1"` (0-3).
-7. Anything else works through adb with the serial from `list`, or `android` CLI.
+6. Foldable device: `shell N "hinge 90"` (0 closed, 180 open). Rotate the app in front: `shell N "rotate 1"` (0-3), after `open`; each app keeps its own.
+7. Permissions work as on an Android 11 phone; see below.
+8. Anything else works through adb with the serial from `list`, or `android` CLI.
+
+## Permissions
+
+An app that asks for camera, microphone, location, phone, storage, contacts, calendar, SMS, call logs, body sensors or physical activity gets the dialog of Android 11. `screen` reads it and `tap` answers it:
+
+```
+droiddesk tap 2 "While using the app"      camera, microphone, location; "Allow" for the others
+droiddesk tap 2 "Only this time"           gone when the app is stopped
+droiddesk tap 2 "Don't allow"              the second time it reads "Don't allow & don't ask again"
+droiddesk shell 2 "pm grant com.example.app android.permission.CAMERA"      without a dialog; pm revoke takes it back
+droiddesk shell 2 "pm clear com.example.app"                                asked again from the start; ERASES the app's data
+droiddesk shell 2 "am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:com.example.app"   App info: every permission
+```
+
+Special access has a page with one switch each; open it from the app, from App info, or with `am start -a <action> -d package:<app>`: `android.settings.action.MANAGE_OVERLAY_PERMISSION`, `android.settings.action.MANAGE_WRITE_SETTINGS`, `android.settings.MANAGE_UNKNOWN_APP_SOURCES`, `android.settings.USAGE_ACCESS_SETTINGS`, `android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`. The app has to name the permission in its manifest. `key N back` returns to the app.
+
+- The texts are in the language of the device: read them with `screen` first.
+- A permission does not bring hardware: there is still no camera picture, sound from the microphone, position or sensor data. Test the flow, not the data.
+- Taking a permission away in App info does not restart the app, as a phone would; `am force-stop` it to test that.
+- There are no pages for accessibility, notification access and device admin, and no question for notifications (Android 13).
+- Over a released app `screen` and `tap` are refused for these dialogs and pages, too (see Limits): use `pm grant`.
 
 ## Limits
 

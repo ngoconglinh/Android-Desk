@@ -7,7 +7,7 @@ Chạy và điều khiển nhiều máy ảo Android nhẹ cùng lúc trên Wind
 | Thư mục | Nội dung |
 |---|---|
 | `studio/` | `droiddesk-studio.exe`: bảng điều khiển; `droiddesk.exe`: dòng lệnh |
-| `tinydroid/` | bản vá trên Tinydroid v0.11.5: chạy nhiều máy cùng lúc, máy gập (`--fold`, `adb shell hinge 0-180`) |
+| `tinydroid/` | bản vá trên Tinydroid v0.11.5: chạy nhiều máy cùng lúc, máy gập (`--fold`, `adb shell hinge 0-180`), hộp thoại và trang cài đặt quyền như Android 11 |
 
 ## Build
 
@@ -60,6 +60,18 @@ droiddesk delete 5 "tên mới"
 ```
 
 Chạy `droiddesk` không tham số để xem đủ lệnh. Nhân bản, sửa, xóa cần máy đang tắt. `screen`, `tap`, `text`, `key`, `swipe` chỉ dùng được với app debuggable, đúng theo giới hạn của Tinydroid.
+
+## Quyền
+
+App xin quyền thì hiện hộp thoại như Android 11 ("While using the app", "Only this time", "Don't allow"). Giữ icon app rồi chọn App info để xem, thu hồi từng quyền và bật quyền đặc biệt: hiện trên app khác, sửa cài đặt hệ thống, cài app lạ, quyền truy cập sử dụng, mọi tệp. Từ dòng lệnh:
+
+```
+droiddesk tap 2 "While using the app"
+droiddesk shell 2 "pm grant com.example.app android.permission.CAMERA"
+droiddesk shell 2 "am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:com.example.app"
+```
+
+Đây là luồng giao diện: máy vẫn không có camera, micro, vị trí hay cảm biến thật.
 
 ## Giấy phép
 
