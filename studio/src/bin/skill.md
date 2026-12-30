@@ -1,6 +1,6 @@
 ---
 name: droiddesk
-description: Control the DroidDesk Studio virtual Android devices (Tinydroid) on this Windows PC from the command line - create, clone, rename, resize, delete, list, start, stop, read the screen as text, tap, type, swipe, screenshot, install an APK, open an app, run adb shell. Use when the user asks to test, run, install, open or look at an app on a virtual device or "máy ảo", names DroidDesk, Tinydroid or one of its devices, or says "chạy trên máy ảo", "mở máy ảo", "tạo máy ảo", "xóa máy ảo", "nhân bản máy ảo", "sửa máy ảo", "chụp màn hình máy ảo".
+description: Control the DroidDesk Studio virtual Android devices (Tinydroid) on this Windows PC from the command line - create, clone, rename, resize, delete, list, start, stop, read the screen as text, tap, type, swipe, screenshot, record video, install an APK, open an app, run adb shell. Use when the user asks to test, run, install, open or look at an app on a virtual device or "máy ảo", names DroidDesk, Tinydroid or one of its devices, or says "chạy trên máy ảo", "mở máy ảo", "tạo máy ảo", "xóa máy ảo", "nhân bản máy ảo", "sửa máy ảo", "chụp màn hình máy ảo", "quay video máy ảo".
 ---
 
 # DroidDesk
@@ -19,6 +19,7 @@ droiddesk text 2 "xin chào"        types into the focused field
 droiddesk key 2 back               back, home, enter, del, or any keyevent name or number
 droiddesk swipe 2 540 1600 540 400 [ms]
 droiddesk shot 2 [file.png]        prints the path of the picture
+droiddesk record 2 [seconds] [file.mp4]   screen video without sound, 10 s if not given; prints the path when done
 droiddesk shell 2 "logcat -d -t 200"
 droiddesk stop 2
 droiddesk create "test login" [1080x2400@420]    prints the new device's line, number first; it is off
@@ -34,12 +35,13 @@ droiddesk delete 5 "test login"    number AND exact name; the device must be off
 2. Act, then run `screen` again. Never reuse coordinates after the screen changed.
 3. Prefer `screen` to `shot`: it is cheaper and gives exact coordinates. Use `shot` to judge how something looks.
 4. Need a clean device, or must not touch the user's data? `create` one, or `copy` theirs to test with the same apps and data, and `delete` it when you finish. `copy`, `rename`, `resize` and `delete` need the device off; do not stop a device the user is using just for that, ask. At most 16 devices. Sizes: phone 720x1280@320 or 1080x2400@420, foldable 1840x2208@420, tablet 1600x2560@320 or 2560x1600@320.
-5. Foldable device: `shell N "hinge 90"` (0 closed, 180 open). Rotate: `shell N "rotate 1"` (0-3).
-6. Anything else works through adb with the serial from `list`, or `android` CLI.
+5. To film something you do: run `record` in the background with enough seconds, act, then wait for it to end by itself. Do not kill it, or the video is lost (Ctrl+C in a terminal is fine).
+6. Foldable device: `shell N "hinge 90"` (0 closed, 180 open). Rotate: `shell N "rotate 1"` (0-3).
+7. Anything else works through adb with the serial from `list`, or `android` CLI.
 
 ## Limits
 
-- `screen`, `tap`, `text`, `key` and `swipe` work only while the home screen, Settings or a **debuggable** app is in front. Tinydroid refuses them for released apps, on purpose. Do not look for a way around it: use a debug build, or ask the user to do that step by hand. `install`, `open` and `shot` work for every app. To leave such an app: `shell N "am start -a android.intent.action.MAIN -c android.intent.category.HOME"`.
+- `screen`, `tap`, `text`, `key` and `swipe` work only while the home screen, Settings or a **debuggable** app is in front. Tinydroid refuses them for released apps, on purpose. Do not look for a way around it: use a debug build, or ask the user to do that step by hand. `install`, `open`, `shot` and `record` work for every app. To leave such an app: `shell N "am start -a android.intent.action.MAIN -c android.intent.category.HOME"`.
 - Rename or resize only devices you created, or when the user asked for it.
 - Delete only devices you created in this task, or ones the user named for deletion. Never delete a device to make room; ask.
 - The devices hold the user's data. Do not uninstall apps, clear data or delete files unless the user asked for it.

@@ -2,12 +2,15 @@
 #[path = "../sys.rs"]
 #[allow(dead_code)]
 mod sys;
+#[path = "../video.rs"]
+mod video;
 
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
@@ -28,6 +31,7 @@ const HELP: &str = "droiddesk <lệnh> <máy> ...      máy: số hay tên trong
   key <máy> <phím>              back, home, enter, del, ... hay mã phím
   swipe <máy> x1 y1 x2 y2 [ms]  vuốt
   shot <máy> [tệp.png]          chụp màn hình
+  record <máy> [giây] [tệp.mp4] quay video màn hình, không tiếng. Không ghi số giây: 10. Ctrl+C: dừng sớm và vẫn lưu
   install <máy> <tệp.apk>       cài app
   apps <máy>                    các app đã cài
   open <máy> <package>          mở app
@@ -104,6 +108,16 @@ fn name_ok(s: &str) -> Res<&str> { let s = s.trim(); if good_name(s) { Ok(s) } e
 fn size_ok(s: &str) -> Res<[u32; 3]> { size(s).ok_or_else(|| format!("cỡ \"{s}\" không đúng. Ví dụ 1080x2400@420; cạnh 240-4096, dpi 120-640")) }
 fn row(n: u32, x: &Value) -> String { format!("{n}  {}  {}x{}@{}  {}", x["name"].as_str().unwrap_or(""), x["w"], x["h"], x["dpi"], sys::serial(n)) }
 fn good_name(s: &str) -> bool { !s.is_empty() && !s.starts_with('-') && !s.starts_with("emulator-") && s.parse::<u32>().is_err() && !s.chars().any(char::is_control) }
+/// Số giây và tệp của "record", ghi thứ nào trước cũng được
+fn clip<'a>(a: &[&'a str]) -> Res<(u64, Option<&'a str>)> {
+    let (mut secs, mut file) = (None, None);
+    for x in a {
+        if let (Ok(n), None) = (x.parse::<u64>(), secs) { if !(1..=3600).contains(&n) { return Err("số giây phải từ 1 đến 3600".into()); } secs = Some(n); }
+        else if x.to_lowercase().ends_with(".mp4") && file.is_none() { file = Some(*x); }
+        else { return Err(format!("\"{x}\" không phải số giây hay tệp .mp4")); }
+    }
+    Ok((secs.unwrap_or(10), file))
+}
 fn quoted(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
 
 impl Droid {
@@ -146,6 +160,13 @@ impl Droid {
         if lost == 0 { return Ok(on); }
         thread::sleep(Duration::from_millis(800));
         self.on()
+    }
+    /// Nơi ghi ảnh hay video: tệp người gọi muốn, hay thư mục ảnh chụp của bảng
+    fn file(&self, n: u32, f: Option<&str>, ext: &str) -> Res<PathBuf> {
+        let f = match f { Some(f) => PathBuf::from(f), None => PathBuf::from(self.conf["shots"].as_str().unwrap_or("screenshots")).join(format!("{}-{}.{ext}", sys::serial(n), sys::stamp())) };
+        let f = std::path::absolute(&f).map_err(|e| e.to_string())?;
+        if let Some(d) = f.parent() { fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; }
+        Ok(f)
     }
     fn need(&self, n: u32) -> Res { if self.on_all(&[n])?.contains(&n) { Ok(()) } else { Err(format!("máy {n} đang tắt. Bật: droiddesk start {n}")) } }
     fn xml(&self, n: u32) -> Res<String> { self.shell(n, "uiautomator dump /dev/tty") }
@@ -259,7 +280,7 @@ if(($p -split ';' | % { $_.TrimEnd('\') }) -notcontains $d){ $k.SetValue('Path',
 fn run(a: &[String]) -> Res {
     let cmd = a.first().map_or("help", |x| x);
     if matches!(cmd, "help" | "-h" | "--help") { println!("{HELP}"); return Ok(()); }
-    const ALL: [&str; 19] = ["list", "setup", "create", "copy", "rename", "resize", "delete", "start", "stop", "screen", "tap", "text", "key", "swipe", "shot", "install", "apps", "open", "shell"];
+    const ALL: [&str; 20] = ["list", "setup", "create", "copy", "rename", "resize", "delete", "start", "stop", "screen", "tap", "text", "key", "swipe", "shot", "record", "install", "apps", "open", "shell"];
     if !ALL.contains(&cmd) { return Err(format!("không có lệnh \"{cmd}\"\n\n{HELP}")); }
     let d = Droid::new()?;
     match cmd {
@@ -304,12 +325,21 @@ fn run(a: &[String]) -> Res {
         ("key", [k]) => { d.shell(n, &format!("input keyevent {}", quoted(&k.to_uppercase())))?; }
         ("swipe", [_, _, _, _] | [_, _, _, _, _]) if ints().is_ok() => { d.shell(n, &format!("input swipe {}", args.join(" ")))?; }
         ("shot", [] | [_]) => {
-            let f = match args.first() { Some(f) => PathBuf::from(f), None => PathBuf::from(d.conf["shots"].as_str().unwrap_or("screenshots")).join(format!("{}-{}.png", sys::serial(n), sys::stamp())) };
+            let f = d.file(n, args.first().copied(), "png")?;
             let p = d.to(n, &["exec-out", "screencap -p"])?;
             if !p.starts_with(b"\x89PNG") { return Err("máy không trả ảnh".into()); }
-            if let Some(d) = f.parent() { fs::create_dir_all(d).map_err(|e| e.to_string())?; }
             fs::write(&f, p).map_err(|e| format!("{}: {e}", f.display()))?;
-            println!("{}", std::path::absolute(&f).unwrap_or(f).display());
+            println!("{}", f.display());
+        }
+        ("record", a) => {
+            let (secs, f) = clip(a)?;
+            let f = d.file(n, f, "mp4")?;
+            // chỉ mang tên thật khi đã xong: mp4 dở dang không mở được
+            let part = f.with_extension("part.mp4");
+            let r = video::record(n, secs, &part).and_then(|r| fs::rename(&part, &f).map(|_| r).map_err(|e| format!("{}: {e}", f.display())));
+            let (s, count) = r.inspect_err(|_| { let _ = fs::remove_file(&part); })?;
+            println!("{}  {s:.1}s  {count} hình", f.display());
+            if s < secs as f32 && !video::ENOUGH.load(Relaxed) { return Err(format!("máy {n} ngừng gửi hình khi chưa đủ {secs} giây; phần đã quay vẫn được lưu")); }
         }
         ("install", [f]) => { if !Path::new(f).is_file() { return Err(format!("không có tệp {f}")); } print!("{}", String::from_utf8_lossy(&d.to(n, &["install", "-r", f])?)); }
         ("apps", []) => for l in d.shell(n, "pm list packages -3")?.lines() { println!("{}", l.trim_start_matches("package:")); },
@@ -347,6 +377,13 @@ mod tests {
         for s in ["", "1080x2400", "1080@420", "100x2400@420", "1080x5000@420", "1080x2400@50", "-1x2400@420", "axb@c"] { assert_eq!(size(s), None, "{s}"); }
         for s in ["Máy thử 2", "a"] { assert!(good_name(s), "{s}"); }
         for s in ["", "5", "--help", "emulator-5554", "a\nb"] { assert!(!good_name(s), "{s}"); }
+    }
+    #[test]
+    fn clips() {
+        assert_eq!(clip(&[]), Ok((10, None)));
+        assert_eq!(clip(&["5", "a b.MP4"]), Ok((5, Some("a b.MP4"))));
+        assert_eq!(clip(&["a.mp4"]), Ok((10, Some("a.mp4"))));
+        for a in [&["0"][..], &["3601"], &["-1"], &["a.avi"], &["1", "2"], &["a.mp4", "b.mp4"]] { assert!(clip(a).is_err(), "{a:?}"); }
     }
     #[test]
     fn odd_text() { assert_eq!(plain("a & b &x; &#xe9;&"), "a & b &x; é&"); assert_eq!(quoted("it's"), r"'it'\''s'"); }

@@ -51,6 +51,7 @@ droiddesk install 2 app.apk
 droiddesk screen 2                      # đọc màn hình thành chữ và tọa độ
 droiddesk tap 2 "Sign in"
 droiddesk shot 2 anh.png
+droiddesk record 2 15 video.mp4         # quay 15 giây, không tiếng
 droiddesk create "máy thử" 1080x2400@420
 droiddesk copy 2 "bản sao"              # cả app và dữ liệu
 droiddesk rename 5 "tên mới"
