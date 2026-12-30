@@ -45,7 +45,7 @@ index 6f332ff..9ccc20f 100644
          "mov [rdi], rsp", "mov rsp, rsi",
          "ldmxcsr [rsp]", "fldcw [rsp + 4]", "add rsp, 8", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret");
 diff --git a/core/src/heap.rs b/core/src/heap.rs
-index cc2afc7..6186e76 100644
+index cc2afc7..dddeb73 100644
 --- a/core/src/heap.rs
 +++ b/core/src/heap.rs
 @@ -33,6 +33,9 @@ pub const CARD: u32 = 1 << CARD_SHIFT;
@@ -58,7 +58,20 @@ index cc2afc7..6186e76 100644
  /// What an app may have, as much as a phone gives to one with `largeHeap`: from there on it gets an OutOfMemoryError. The rest of the address space is for
  /// the collector, which copies what lives, and for whoever goes on without asking.
  const MOST: usize = 512 << 20;
-@@ -227,9 +230,9 @@ impl Heap {
+@@ -216,6 +219,12 @@ extern "C" {
+     fn madvise(a: *mut u8, len: usize, adv: i32) -> i32;
+ }
+ 
++/// Give the pages back and read zeros from them afterwards. macOS keeps the contents after MADV_DONTNEED: a fresh mapping does it.
++#[cfg(not(target_arch = "wasm32"))]
++unsafe fn zap(p: *mut u8, len: usize) {
++    if cfg!(target_os = "macos") { mmap(p, len, 3, ANON | 0x10, -1, 0); } else { madvise(p, len, 4); }
++}
++
+ /// Where objects begin: a bit for each four bytes of the heap
+ pub struct Starts(Vec<u64>);
+ impl Starts {
+@@ -227,9 +236,9 @@ impl Heap {
      pub fn new() -> Heap {
          unsafe {
              // PROT_READ|WRITE, MAP_PRIVATE|ANON|NORESERVE: address space only
@@ -70,6 +83,37 @@ index cc2afc7..6186e76 100644
              assert!(base as isize != -1 && cards as isize != -1, "cannot reserve the heap");
              madvise(base as *mut u8, RESERVE, 15); // no transparent huge pages
              madvise(cards, tables, 15);
+@@ -412,7 +421,7 @@ impl Heap {
+     /// The pages of a free region go back at once.
+     pub(crate) fn give_back(&mut self, i: u32) {
+         #[cfg(not(target_arch = "wasm32"))]
+-        unsafe { madvise(self.ptr(i << RSHIFT), RSIZE as usize, 4); }
++        unsafe { zap(self.ptr(i << RSHIFT), RSIZE as usize); }
+         self.regions[i as usize].clean = true;
+     }
+     /// Give the pages of free regions back, keeping a few for the next burst.
+@@ -429,7 +438,7 @@ impl Heap {
+                         self.regions[i].clean = true;
+                         i += 1;
+                     }
+-                    unsafe { madvise(self.ptr((s as u32) << RSHIFT), (i - s) * RSIZE as usize, 4); }
++                    unsafe { zap(self.ptr((s as u32) << RSHIFT), (i - s) * RSIZE as usize); }
+                 } else { i += 1; }
+             }
+         }
+@@ -607,10 +616,10 @@ impl Heap {
+     pub(crate) fn drop_marks(&mut self) { self.drop_table(self.marks, 5); }
+     /// A bit for each word of the heap (5), or a word for each card (7): all of them go.
+     #[cfg(not(target_arch = "wasm32"))]
+-    pub(crate) fn drop_table(&mut self, t: *mut u32, k: u32) { unsafe { madvise(t as *mut u8, (self.regions.len() << (RSHIFT - k)).next_multiple_of(4096), 4); } }
++    pub(crate) fn drop_table(&mut self, t: *mut u32, k: u32) { unsafe { zap(t as *mut u8, (self.regions.len() << (RSHIFT - k)).next_multiple_of(4096)); } }
+     /// Nothing is looked into any more.
+     #[cfg(not(target_arch = "wasm32"))]
+-    pub(crate) fn no_looks(&mut self) { if self.steps.visits.done != 0 { unsafe { madvise(self.looks, (crate::visits::KEPT * crate::seeds::LOOK).next_multiple_of(4096), 4); } } }
++    pub(crate) fn no_looks(&mut self) { if self.steps.visits.done != 0 { unsafe { zap(self.looks, (crate::visits::KEPT * crate::seeds::LOOK).next_multiple_of(4096)); } } }
+     /// All marks go; what they took after a full cycle is given back.
+     #[cfg(not(target_arch = "wasm32"))]
+     fn unmark_all(&mut self) {
 diff --git a/host/src/main.rs b/host/src/main.rs
 index 42c0053..95cb8c1 100644
 --- a/host/src/main.rs
@@ -155,7 +199,7 @@ index 26e5301..19c7e21 100644
          c.args(args).stdin(Stdio::null()).stdout(Stdio::null());
          if std::env::var("TINYDROID_WEB_LOG").is_err() { c.stderr(Stdio::null()); }
 diff --git a/host/src/unix/fs.rs b/host/src/unix/fs.rs
-index cb1f20f..253d50c 100644
+index cb1f20f..e067839 100644
 --- a/host/src/unix/fs.rs
 +++ b/host/src/unix/fs.rs
 @@ -156,7 +156,7 @@ pub fn reclaim(deep: bool, most: u64) -> (usize, usize, bool) {
@@ -298,7 +342,25 @@ index cb1f20f..253d50c 100644
          crate::cold::gone(t, n);
          let m = { let mut k = MAPS.lock().unwrap(); carve(&mut k, x, x + o) }.first().map(|x| x.1);
          put(t, n, m);
-@@ -609,7 +643,7 @@ impl Fs for HostFs {
+@@ -593,12 +627,15 @@ impl Fs for HostFs {
+     fn madvise(&mut self, a: u64, n: usize, k: i32) {
+         // "free whenever you need it" is now: until then the pages would count as ours
+         let k = if k == 8 { 4 } else { k };
+-        if matches!(k, 0..=4 | 8 | 9) && ours(a as usize, a as usize + up(n)) { unsafe { libc::madvise(a as *mut _, n, k); } }
++        if matches!(k, 0..=4 | 8 | 9) && ours(a as usize, a as usize + up(n)) {
++            if cfg!(target_os = "macos") && k == 4 && wipe(a as usize, n) { return; }
++            unsafe { libc::madvise(a as *mut _, n, k); }
++        }
+     }
+     fn zero(&mut self, a: u64, n: usize) -> bool {
+         let (a, e) = (a as usize, a as usize + n);
+         let ok = { let t = MAPS.lock().unwrap(); let mut at = a; for (_, m) in t.range(..=a).next_back().into_iter().chain(t.range(a + 1..e)) { if m.end <= at || !m.anon { break; } at = m.end; if at >= e { break; } } at >= e };
+-        ok && unsafe { libc::madvise(a as *mut _, n, libc::MADV_DONTNEED) == 0 }
++        ok && if cfg!(target_os = "macos") { wipe(a, n) } else { unsafe { libc::madvise(a as *mut _, n, libc::MADV_DONTNEED) == 0 } }
+     }
+     fn forget(&mut self, d: &'static [u8]) { super::forget(d) }
+     fn reclaim(&mut self, deep: bool, most: u64) -> (usize, usize, bool) { reclaim(deep, most) }
+@@ -609,7 +646,7 @@ impl Fs for HostFs {
      fn go_on(&mut self, now: u64) { crate::cold::go_on(now) }
      fn squeeze(&mut self, most: u64) -> u64 { crate::cold::squeeze(most) }
      fn cool(&mut self, now: u64, round: u64, java: usize, rest: bool, most: u64) { if round == 0 { crate::cold::relax() } else if round == u64::MAX { crate::cold::frames() } else { crate::cold::step(now, round, java, rest, most) } }
@@ -307,13 +369,26 @@ index cb1f20f..253d50c 100644
      fn space(&self) -> (u64, u64) {
          let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
          if CString::new(self.data.as_str()).map_or(true, |p| unsafe { libc::statvfs(p.as_ptr(), &mut s) } != 0) { return (6 << 30, 16 << 30); }
+@@ -644,3 +681,12 @@ mod tests {
+         std::fs::remove_dir_all(&t).unwrap();
+     }
+ }
++
++/// macOS keeps the contents after MADV_DONTNEED: a fresh anonymous mapping with the rights of the old one gives zeros.
++#[cfg(target_os = "macos")]
++fn wipe(a: usize, n: usize) -> bool {
++    let prot = { let t = MAPS.lock().unwrap(); t.range(..=a).next_back().filter(|(_, m)| m.end > a && m.anon).map(|(_, m)| m.prot as i32 & 7) };
++    prot.is_some_and(|p| unsafe { libc::mmap(a as *mut _, n, p, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, -1, 0) != libc::MAP_FAILED })
++}
++#[cfg(not(target_os = "macos"))]
++fn wipe(_: usize, _: usize) -> bool { false }
 diff --git a/host/src/unix/mod.rs b/host/src/unix/mod.rs
-index 74cccf4..a57e5e1 100644
+index 74cccf4..6dba29b 100644
 --- a/host/src/unix/mod.rs
 +++ b/host/src/unix/mod.rs
-@@ -1,11 +1,27 @@
+@@ -1,11 +1,26 @@
  //! What the host needs from Linux.
- #[cfg(target_arch = "x86_64")]
+-#[cfg(target_arch = "x86_64")]
  pub mod browser;
 +#[cfg(target_os = "linux")]
  pub mod code;
@@ -339,7 +414,7 @@ index 74cccf4..a57e5e1 100644
  pub mod page;
  pub mod sock;
  use std::os::fd::AsRawFd;
-@@ -13,13 +29,17 @@ use std::os::fd::AsRawFd;
+@@ -13,13 +28,17 @@ use std::os::fd::AsRawFd;
  /// The program's own code and that of the C library: what starting up has mapped goes, what is used comes back.
  pub fn init() {
      // apps have hundreds of files open, and many systems let a program have a thousand unless it asks for more
@@ -358,7 +433,7 @@ index 74cccf4..a57e5e1 100644
  pub fn exact(a: usize, n: usize) {
      use std::sync::atomic::*;
      static FD: AtomicI32 = AtomicI32::new(-1);
-@@ -41,19 +61,34 @@ pub fn private(p: &str, b: &[u8]) -> std::io::Result<()> { use std::io::Write; u
+@@ -41,19 +60,34 @@ pub fn private(p: &str, b: &[u8]) -> std::io::Result<()> { use std::io::Write; u
  /// Give the pages of mapped files back.
  pub fn forget(d: &[u8]) { if !fs::is_file(d) { return; } let a = (d.as_ptr() as usize + 4095) & !4095; let e = (d.as_ptr() as usize + d.len()) & !4095; if e > a { unsafe { libc::madvise(a as *mut _, e - a, libc::MADV_DONTNEED); } } }
  /// Memory for translated code, for the whole program: 8 MiB are enough for everything that apps run often, only games get all of it.
@@ -395,7 +470,7 @@ index 74cccf4..a57e5e1 100644
  pub fn kind() -> (String, u64, usize, bool) {
      let r = ["/etc/os-release", "/usr/lib/os-release"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
      let of = |k: &str| r.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").trim_matches(['"', '\'']);
-@@ -61,17 +96,32 @@ pub fn kind() -> (String, u64, usize, bool) {
+@@ -61,17 +95,32 @@ pub fn kind() -> (String, u64, usize, bool) {
      let arm = cfg!(target_arch = "aarch64") || std::fs::read_to_string("/proc/sys/kernel/arch").is_ok_and(|a| a.trim() == "aarch64");
      (format!("{} {}", if of("ID=").is_empty() { "linux" } else { of("ID=") }, of("VERSION_ID=")), has(libc::_SC_PHYS_PAGES) * has(libc::_SC_PAGESIZE), has(libc::_SC_NPROCESSORS_ONLN) as usize, arm)
  }
@@ -428,7 +503,7 @@ index 74cccf4..a57e5e1 100644
  pub fn maps() {
      let s = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
      let mut v: std::collections::HashMap<String, [u64; 3]> = Default::default();
-@@ -85,6 +135,8 @@ pub fn maps() {
+@@ -85,6 +134,8 @@ pub fn maps() {
      v.sort_by_key(|x| std::cmp::Reverse(x.1[0]));
      for (n, r) in v.iter().take(18) { println!("    {:>7} KiB resident ({:>6} dirty) of {:>7}  {n}", r[0], r[2], r[1]); }
  }
@@ -437,7 +512,7 @@ index 74cccf4..a57e5e1 100644
  /// What this computer calls its time zone, a line for each name, and minutes east of Greenwich in the last one (core/src/zone.rs)
  pub fn zone() -> String {
      let link = std::fs::read_link("/etc/localtime").ok().and_then(|p| Some(p.to_str()?.split_once("zoneinfo/")?.1.to_string()));
-@@ -124,9 +176,35 @@ pub fn map(p: &str) -> Result<&'static [u8], String> {
+@@ -124,9 +175,35 @@ pub fn map(p: &str) -> Result<&'static [u8], String> {
      }
  }
  /// Start this program again in the same process, with other arguments.
