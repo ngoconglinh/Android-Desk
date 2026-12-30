@@ -31,16 +31,19 @@ cargo build --release -p tinydroid --no-default-features --target x86_64-pc-wind
 
 Bản vá sửa cả phần Java, nên phải build lại `tinydroid.dex` trong `image/`: xem `docs/building.md` của Tinydroid.
 
+## Gộp thành một exe
+
+Từ một thư mục có `tinydroid-multi.exe` (là `tinydroid.exe` đã vá), `LICENSE.txt`, `NOTICE.txt` và `image` (từ gói Tinydroid v0.11.5 cho Windows, với `tinydroid.dex`, `home.apk` đã build lại):
+
+```
+python studio/pack.py <thư mục đó> <Android SDK>/platform-tools droiddesk-studio.exe droiddesk.exe "DroidDesk Studio.exe"
+```
+
 ## Cài
 
-Đặt chung một thư mục:
+Chỉ cần `DroidDesk Studio.exe`, trên Windows 10 1803 trở lên. Lần chạy đầu nó tự bung Tinydroid, `droiddesk.exe` và `adb` ra `%LOCALAPPDATA%\DroidDesk`, cũng là nơi chứa các máy. Nếu cạnh exe đã có `devices.json` hay `tinydroid-multi.exe` thì nó dùng thư mục đó. Chạy bản exe mới thì phần chương trình được thay, máy và app giữ nguyên.
 
-- `droiddesk-studio.exe`, đổi tên thành `DroidDesk Studio.exe`
-- `droiddesk.exe`
-- `tinydroid.exe` đã vá, đổi tên thành `tinydroid-multi.exe`
-- thư mục `image` từ gói Tinydroid v0.11.5 cho Windows, với `system/framework/tinydroid.dex` đã build lại
-
-Mở `DroidDesk Studio.exe` một lần, chọn đường dẫn `adb.exe` trong cài đặt, rồi chạy `droiddesk setup` để thêm vào PATH và cài hướng dẫn (skill) cho AI.
+Muốn dùng từ terminal hay cho AI: bấm nút cài CLI trong cài đặt, hoặc chạy `droiddesk setup`. Gỡ: xóa exe và thư mục trên.
 
 ## Dòng lệnh
 

@@ -1,6 +1,7 @@
 //! DroidDesk Studio: bảng điều khiển nhiều máy Tinydroid. Máy nằm trong devices.json; mỗi máy có thư mục dữ liệu riêng (storage, storage-2, ...).
 #![windows_subsystem = "windows"]
 mod log;
+mod pack;
 mod sys;
 mod ui;
 
@@ -34,14 +35,15 @@ enum Told {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostart: bool, share: f32, hide: bool }
+struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostart: bool, share: f32, hide: bool,
+    /// exe của bảng, để droiddesk.exe mở được nó: nó có thể nằm ở thư mục khác
+    panel: PathBuf }
 impl Default for Conf {
     fn default() -> Self {
         let dev = |name: &str, w, h, dpi| Dev { name: name.into(), w, h, dpi };
-        Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: here().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false }
+        Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: pack::home().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false, panel: PathBuf::new() }
     }
 }
-fn here() -> PathBuf { std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)).unwrap_or_default() }
 
 #[derive(Clone, Copy, PartialEq)]
 enum State { Off, Opening, On, Closing }
@@ -121,6 +123,7 @@ impl Studio {
             c.request_repaint();
             0
         });
+        s.save(); // droiddesk.exe đọc tệp này
         s.adb_again();
         if s.conf.autostart { s.start_all(); }
         s
@@ -340,13 +343,18 @@ impl eframe::App for Studio {
 }
 
 fn main() -> eframe::Result {
-    let here = here();
+    let here = pack::home();
     let say = |x: String| { rfd::MessageDialog::new().set_title(TITLE).set_description(x).show(); };
     if !sys::only_one(TITLE) { return Ok(()); }
-    let conf = match fs::read_to_string(here.join("devices.json")) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = pack::unpack(&exe, &here) { say(format!("Không bung được Tinydroid ra {}: {e}", here.display())); return Ok(()); }
+    let mut conf = match fs::read_to_string(here.join("devices.json")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Conf::default(),
         r => match r.map_err(|e| e.to_string()).and_then(|x| serde_json::from_str(&x).map_err(|e| e.to_string())) { Ok(c) => c, Err(e) => { say(format!("Không đọc được devices.json: {e}")); return Ok(()); } } // không ghi đè danh sách máy của người dùng
     };
+    conf.panel = exe;
+    let adb = here.join("adb").join("adb.exe");
+    if !Path::new(&conf.adb).is_file() && adb.is_file() { conf.adb = adb.display().to_string(); }
     let view = egui::ViewportBuilder::default().with_title(TITLE).with_icon(ui::app_icon()).with_decorations(false).with_drag_and_drop(false).with_inner_size([1500.0, 1010.0]).with_min_inner_size([1100.0, 640.0]);
     let r = eframe::run_native(TITLE, eframe::NativeOptions { viewport: view, centered: true, ..Default::default() }, Box::new(|c| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

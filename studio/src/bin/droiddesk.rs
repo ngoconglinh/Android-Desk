@@ -174,7 +174,8 @@ impl Droid {
     fn called(&self, name: &str) -> Option<u32> { self.devices().into_iter().find(|(_, d)| d["name"].as_str().is_some_and(|x| x.to_lowercase() == name.to_lowercase())).map(|d| d.0) }
     fn open_panel(&self) -> Res {
         // qua explorer: bảng không nằm trong job của terminal, nên terminal đóng thì các máy vẫn chạy
-        Command::new("explorer").arg(self.here.join("DroidDesk Studio.exe")).spawn().map(|_| ()).map_err(|e| e.to_string())
+        let exe = self.conf["panel"].as_str().map(PathBuf::from).filter(|p| p.is_file()).unwrap_or_else(|| self.here.join("DroidDesk Studio.exe"));
+        Command::new("explorer").arg(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
     /// Nhắc bảng, mở nó nếu cần, đến khi devices.json đúng như mong đợi
     fn until<T>(&self, secs: u64, what: Value, done: impl Fn(&Droid) -> Res<Option<T>>) -> Res<T> {
