@@ -41,7 +41,7 @@ python studio/pack.py <thư mục đó> <Android SDK>/platform-tools droiddesk-s
 
 ## Cài
 
-Chỉ cần `DroidDesk Studio.exe`, trên Windows 10 1803 trở lên. Lần chạy đầu nó tự bung Tinydroid, `droiddesk.exe` và `adb` ra `%LOCALAPPDATA%\DroidDesk`, cũng là nơi chứa các máy. Nếu cạnh exe đã có `devices.json` hay `tinydroid-multi.exe` thì nó dùng thư mục đó. Chạy bản exe mới thì phần chương trình được thay, máy và app giữ nguyên.
+Tải `DroidDesk-Studio.exe` ở [Releases](https://github.com/ngoconglinh/Android-Desk/releases/latest) rồi chạy, trên Windows 10 1803 trở lên. Lần chạy đầu nó tự bung Tinydroid, `droiddesk.exe` và `adb` ra `%LOCALAPPDATA%\DroidDesk`, cũng là nơi chứa các máy. Nếu cạnh exe đã có `devices.json` hay `tinydroid-multi.exe` thì nó dùng thư mục đó. Chạy bản exe mới thì phần chương trình được thay, máy và app giữ nguyên.
 
 Muốn dùng từ terminal hay cho AI: bấm nút cài CLI trong cài đặt, hoặc chạy `droiddesk setup`. Gỡ: xóa exe và thư mục trên.
 
