@@ -1,20 +1,29 @@
 diff --git a/core/src/a64/trap.rs b/core/src/a64/trap.rs
-index 5d2e277..e17b5e5 100644
+index 5d2e277..3ee68af 100644
 --- a/core/src/a64/trap.rs
 +++ b/core/src/a64/trap.rs
-@@ -54,15 +54,16 @@ core::arch::global_asm!(
+@@ -52,7 +52,7 @@ core::arch::global_asm!(
+     "pop rcx", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
+     ".seh_endproc",
  );
- #[cfg(all(target_arch = "x86_64", not(windows)))]
+-#[cfg(all(target_arch = "x86_64", not(windows)))]
++#[cfg(all(target_arch = "x86_64", not(windows), not(target_os = "macos")))]
  core::arch::global_asm!(
--    ".globl tinydroid_guard", "tinydroid_guard:",
-+    // (Mach-O names C symbols with an underscore)
-+    ".globl tinydroid_guard", "tinydroid_guard:", ".globl _tinydroid_guard", "_tinydroid_guard:",
+     ".globl tinydroid_guard", "tinydroid_guard:",
      "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15", "push rcx",
-     "mov [rcx], rsp", "mov rax, rdi", "mov rdi, rsi", "mov rsi, rdx", "call rax",
--    ".globl tinydroid_land", "tinydroid_land:",
-+    ".globl tinydroid_land", "tinydroid_land:", ".globl _tinydroid_land", "_tinydroid_land:",
+@@ -60,9 +60,18 @@ core::arch::global_asm!(
+     ".globl tinydroid_land", "tinydroid_land:",
      "pop rcx", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
  );
++// Mach-O names C symbols with an underscore, and a global symbol in the middle starts a new atom (dead-stripped, not fallen into): `.alt_entry` keeps it in the guard
++#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
++core::arch::global_asm!(
++    ".globl _tinydroid_guard", "_tinydroid_guard:", ".globl tinydroid_guard", "tinydroid_guard:",
++    "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15", "push rcx",
++    "mov [rcx], rsp", "mov rax, rdi", "mov rdi, rsi", "mov rsi, rdx", "call rax",
++    ".globl _tinydroid_land", ".alt_entry _tinydroid_land", "_tinydroid_land:",
++    "pop rcx", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
++);
  // The same for a function of the system's own kind with one argument: where the kinds differ, nobody has to save ten registers for numbers once more
  #[cfg(all(target_arch = "x86_64", not(windows)))]
 -core::arch::global_asm!(".globl tinydroid_guard1", "tinydroid_guard1:", "jmp tinydroid_guard");
@@ -35,6 +44,32 @@ index 6f332ff..9ccc20f 100644
          "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15", "sub rsp, 8", "stmxcsr [rsp]", "fnstcw [rsp + 4]",
          "mov [rdi], rsp", "mov rsp, rsi",
          "ldmxcsr [rsp]", "fldcw [rsp + 4]", "add rsp, 8", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret");
+diff --git a/core/src/heap.rs b/core/src/heap.rs
+index cc2afc7..6186e76 100644
+--- a/core/src/heap.rs
++++ b/core/src/heap.rs
+@@ -33,6 +33,9 @@ pub const CARD: u32 = 1 << CARD_SHIFT;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) const RESERVE: usize = 1 << 30;
++/// MAP_PRIVATE | MAP_ANON | MAP_NORESERVE (flag values differ on macOS)
++#[cfg(not(target_arch = "wasm32"))]
++const ANON: i32 = if cfg!(target_os = "macos") { 2 | 0x1000 | 0x40 } else { 0x4022 };
+ /// What an app may have, as much as a phone gives to one with `largeHeap`: from there on it gets an OutOfMemoryError. The rest of the address space is for
+ /// the collector, which copies what lives, and for whoever goes on without asking.
+ const MOST: usize = 512 << 20;
+@@ -227,9 +230,9 @@ impl Heap {
+     pub fn new() -> Heap {
+         unsafe {
+             // PROT_READ|WRITE, MAP_PRIVATE|ANON|NORESERVE: address space only
+-            let base = mmap(std::ptr::null_mut(), RESERVE, 3, 0x4022, -1, 0) as usize;
++            let base = mmap(std::ptr::null_mut(), RESERVE, 3, ANON, -1, 0) as usize;
+             let tables = (RESERVE >> CARD_SHIFT << 1) + (RESERVE >> 5) + Heap::TABLES;
+-            let cards = mmap(std::ptr::null_mut(), tables, 3, 0x4022, -1, 0);
++            let cards = mmap(std::ptr::null_mut(), tables, 3, ANON, -1, 0);
+             assert!(base as isize != -1 && cards as isize != -1, "cannot reserve the heap");
+             madvise(base as *mut u8, RESERVE, 15); // no transparent huge pages
+             madvise(cards, tables, 15);
 diff --git a/host/src/main.rs b/host/src/main.rs
 index 42c0053..95cb8c1 100644
 --- a/host/src/main.rs
@@ -594,16 +629,16 @@ index b8618fd..eac8963 100644
  }
 diff --git a/host/src/unix/page_mac.rs b/host/src/unix/page_mac.rs
 new file mode 100644
-index 0000000..9d45dbc
+index 0000000..40e56fc
 --- /dev/null
 +++ b/host/src/unix/page_mac.rs
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,111 @@
 +//! Pages of memory on macOS. Nothing is packed here (cold.rs is off: `prepare` finds nothing), but memory without contents (ghost.rs) works.
 +use tinydroid_core::pack::PAGE;
 +use std::sync::atomic::*;
 +
 +static mut OLD: [std::mem::MaybeUninit<libc::sigaction>; 2] = [std::mem::MaybeUninit::uninit(), std::mem::MaybeUninit::uninit()];
-+extern "C" { fn sbrk(n: isize) -> *mut u8; }
++extern "C" { fn sbrk(n: isize) -> *mut u8; fn _dyld_get_image_vmaddr_slide(i: u32) -> isize; }
 +
 +pub fn me() -> i32 {
 +    std::thread_local! { static ME: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
@@ -696,11 +731,13 @@ index 0000000..9d45dbc
 +        { libc::sigaction(libc::SIGSEGV, &s, OLD[0].as_mut_ptr()); libc::sigaction(libc::SIGBUS, &s, OLD[1].as_mut_ptr()); }
 +    }
 +}
-+extern "C" fn segv(sig: i32, i: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
++extern "C" fn segv(sig: i32, i: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
 +    unsafe {
 +        let a = (*i).si_addr as usize;
 +        if tinydroid_core::ghost::fault(a) || tinydroid_core::ghost::there(a) { return; }
-+        let m = b"tinydroid: no memory there\n";
++        // x86_64: ucontext.uc_mcontext at +48; machine context: 16 bytes of exception state, then 16 registers, then rip
++        let rip = *((*(((ctx as usize) + 48) as *const usize) + 16 + 16 * 8) as *const usize);
++        let m = format!("tinydroid: no memory there: addr {:#x} rip {:#x} slide {:#x} ghost {:#x} blocks {:#x}\n", a, rip, _dyld_get_image_vmaddr_slide(0), GHOST.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed));
 +        libc::write(2, m.as_ptr() as *const _, m.len());
 +        let k = if sig == libc::SIGBUS { 1 } else { 0 };
 +        #[allow(static_mut_refs)]
