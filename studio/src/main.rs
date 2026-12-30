@@ -1,0 +1,373 @@
+//! DroidDesk Studio: bảng điều khiển nhiều máy Tinydroid. Máy nằm trong devices.json; mỗi máy có thư mục dữ liệu riêng (storage, storage-2, ...).
+#![windows_subsystem = "windows"]
+mod log;
+mod sys;
+mod ui;
+
+use eframe::egui::{self, Context, ViewportCommand};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc::{Receiver, Sender, channel}};
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
+use sys::{MOST, Seen};
+
+const TITLE: &str = "DroidDesk Studio";
+/// Bản Tinydroid này nhận lệnh từ bảng qua tin này: 0 đổi mạng, còn lại là mã phím Android
+const TOLD: u32 = 0x8010;
+const CLOSE: u32 = 0x10;
+const ERROR_GEN_FAILURE: i32 = 31;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+struct Dev { name: String, w: u32, h: u32, dpi: u32 }
+/// Lệnh từ droiddesk.exe. Nó nhắc lại đến khi thấy kết quả trong devices.json, nên làm lần thứ hai phải vô hại
+#[derive(Deserialize)]
+enum Told {
+    Start(u32), Stop(u32), Create(Dev), Delete(u32, String),
+    /// tên bây giờ, và máy sau khi sửa
+    Edit(u32, String, Dev),
+    /// tên của bản sao
+    Copy(u32, String),
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostart: bool, share: f32, hide: bool }
+impl Default for Conf {
+    fn default() -> Self {
+        let dev = |name: &str, w, h, dpi| Dev { name: name.into(), w, h, dpi };
+        Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: here().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false }
+    }
+}
+fn here() -> PathBuf { std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)).unwrap_or_default() }
+
+#[derive(Clone, Copy, PartialEq)]
+enum State { Off, Opening, On, Closing }
+#[derive(Clone, Copy, PartialEq)]
+enum Page { Devices, Adb, Settings }
+#[derive(Clone, Copy, PartialEq)]
+enum Filter { All, On, Off }
+/// Ô tạo hay sửa máy. n = None: máy mới
+struct Form { n: Option<u32>, d: Dev, fresh: bool }
+enum Ask { Form(Form), Delete(u32) }
+/// Hộp chọn tệp cần cửa sổ chính, nên mở ở cuối mỗi lượt vẽ
+#[derive(Clone, Copy)]
+enum Choose { Apk, Adb, Shots }
+/// Đo mỗi 2 giây
+#[derive(Default)]
+struct Vitals { cpu: f32, ram: (u64, u64), each: BTreeMap<u32, u64>, adb: Option<String> }
+
+type Job = Box<dyn FnOnce(&mut Studio) + Send>;
+
+/// Màn hình ngoài khi gập, nếu là máy gập.
+// ponytail: chỉ có một mẫu máy gập; thêm mẫu khác thì đưa kích thước này vào Dev
+fn cover(d: &Dev) -> Option<(u32, u32)> { ((d.w, d.h) == (1840, 2208)).then_some((1080, 2092)) }
+
+struct Studio {
+    here: PathBuf, conf: Conf, ctx: Context, main: isize,
+    post: Sender<Job>, jobs: Receiver<Job>,
+    slots: sys::Slots, seen: BTreeMap<u32, Seen>,
+    /// máy đang mở, máy sẽ mở lại khi tắt xong, máy đang chép hay xóa
+    opened: BTreeMap<u32, Instant>, after: BTreeSet<u32>, busy: BTreeSet<u32>,
+    /// các bản sao droiddesk.exe xin mà chép hỏng: tên và lỗi Windows
+    failed: Arc<Mutex<BTreeMap<String, i32>>>,
+    disk: BTreeMap<u32, u64>, vitals: Vitals, log: log::Log,
+    chosen: u32, page: Page, logs: bool, filter: Filter, find: String,
+    ask: Option<Ask>, choose: Option<Choose>, adb_e: String, shots_e: String,
+    fps: String,
+    /// Góc mở của máy gập đang chọn (chưa hỏi được: None), và đang có lệnh gập chưa xong
+    hinge: Option<u32>, folding: bool,
+    toast: (String, Instant), hint: &'static str, closing: Option<Instant>,
+}
+
+impl Studio {
+    fn new(ctx: Context, main: isize, here: PathBuf, conf: Conf) -> Self {
+        let (post, jobs) = channel::<Job>();
+        let slots = sys::Slots::default();
+        let c = ctx.clone();
+        sys::watch(slots.clone(), move || c.request_repaint());
+        let (c, p, all) = (ctx.clone(), post.clone(), slots.clone());
+        thread::spawn(move || {
+            let mut was = sys::ticks();
+            loop {
+                thread::sleep(Duration::from_secs(2));
+                let now = sys::ticks();
+                let (idle, total) = (now.0 - was.0, now.1 - was.1);
+                was = now;
+                let pids: Vec<_> = all.lock().unwrap().iter().filter(|s| s.1.seen.pid != 0).map(|(n, s)| (*n, s.seen.pid)).collect();
+                let v = Vitals { cpu: 1.0 - idle as f32 / total.max(1) as f32, ram: sys::ram(), each: pids.into_iter().map(|(n, p)| (n, sys::ram_of(p))).collect(), adb: sys::devices().ok() };
+                if p.send(Box::new(move |s| s.vitals = v)).is_err() { return; }
+                c.request_repaint();
+            }
+        });
+        let mut s = Studio {
+            chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
+            log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
+            page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None,
+        };
+        s.weigh(s.conf.devices.keys().copied().collect());
+        // lần trước bảng đóng khi đang nhân bản. Máy đã có trong danh sách thì chép xong rồi, chỉ còn sót dấu
+        let (left, done): (Vec<u32>, Vec<u32>) = (1..=MOST).filter(|n| sys::mark(&s.here, *n).exists()).partition(|n| !s.conf.devices.contains_key(n));
+        for n in done { let _ = fs::remove_file(sys::mark(&s.here, n)); }
+        let h = s.here.clone();
+        if !left.is_empty() { s.bg(move || left.into_iter().filter_map(|n| sys::undo_copy(&h, n).err()).next(), |s, e| if let Some(e) = e { s.tell(format!("Không dọn được bản chép dở: {e}")) }); }
+        let (c, p, failed) = (s.ctx.clone(), s.post.clone(), s.failed.clone());
+        sys::listen(&s.here, move |x| {
+            let Ok(t) = serde_json::from_slice(x) else { return 0 };
+            if let Told::Copy(_, name) = &t { if let Some(e) = failed.lock().unwrap().remove(name) { return e; } }
+            let _ = p.send(Box::new(move |s| s.told(t)));
+            c.request_repaint();
+            0
+        });
+        s.adb_again();
+        if s.conf.autostart { s.start_all(); }
+        s
+    }
+    /// Làm ở luồng khác, rồi đưa kết quả về giao diện
+    fn bg<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Studio, T) + Send + 'static) {
+        let (p, c) = (self.post.clone(), self.ctx.clone());
+        thread::spawn(move || { let r = work(); let _ = p.send(Box::new(move |s| then(s, r))); c.request_repaint(); });
+    }
+    fn tell(&mut self, x: impl Into<String>) { self.toast = (x.into(), Instant::now()); self.ctx.request_repaint_after(Duration::from_secs(7)); }
+    fn save(&mut self) { if let Err(e) = self.try_save() { self.tell(format!("Không ghi được devices.json: {e}")); } }
+    fn try_save(&self) -> io::Result<()> {
+        let f = self.here.join("devices.json");
+        serde_json::to_string_pretty(&self.conf).map_err(io::Error::from).and_then(|x| fs::write(f.with_extension("json.new"), x)).and_then(|_| fs::rename(f.with_extension("json.new"), f))
+    }
+    fn folder(&self, n: u32) -> PathBuf { sys::folder(&self.here, n) }
+    fn name(&self, n: u32) -> &str { self.conf.devices.get(&n).map_or("", |d| &d.name) }
+    fn seen(&self, n: u32) -> Seen { self.seen.get(&n).copied().unwrap_or_default() }
+    fn state(&self, n: u32) -> State {
+        let s = self.seen(n);
+        if self.opened.contains_key(&n) { State::Opening } else if s.wnd != 0 { State::On } else if s.procs > 0 { State::Closing } else { State::Off }
+    }
+    fn free(&self) -> Option<u32> { sys::free(&self.here, |n| self.conf.devices.contains_key(&n)) }
+    fn weigh(&self, ns: Vec<u32>) {
+        let l: Vec<_> = ns.into_iter().map(|n| (n, self.folder(n))).collect();
+        self.bg(move || l.into_iter().map(|(n, f)| (n, sys::weigh(&f))).collect::<Vec<_>>(), |s, r| s.disk.extend(r));
+    }
+
+    // ---- máy ----
+    fn told(&mut self, t: Told) {
+        match t {
+            Told::Start(n) => self.start(n),
+            Told::Stop(n) => self.stop(n),
+            Told::Create(d) => if let (Some(n), false) = (self.free(), self.taken(&d.name, 0)) {
+                self.conf.devices.insert(n, d);
+                if self.conf.devices.len() == 1 { self.pick(n); } // còn lại thì để yên máy người dùng đang xem
+                self.save();
+            }
+            Told::Delete(n, name) => if self.conf.devices.get(&n).is_some_and(|d| d.name == name) { self.delete(n); }
+            Told::Edit(n, name, d) => if self.idle(n) && !self.taken(&d.name, n) && self.conf.devices.get(&n).is_some_and(|x| x.name == name && *x != d) { self.conf.devices.insert(n, d); self.save(); }
+            Told::Copy(n, name) => if self.idle(n) && !self.taken(&name, 0) && self.conf.devices.contains_key(&n) { self.duplicate(n, Some(name)); }
+        }
+    }
+    fn idle(&self, n: u32) -> bool { self.state(n) == State::Off && !self.busy.contains(&n) }
+    /// Có máy nào khác máy này đã mang tên đó
+    fn taken(&self, name: &str, but: u32) -> bool { self.conf.devices.iter().any(|(n, d)| *n != but && d.name.to_lowercase() == name.to_lowercase()) }
+    fn start(&mut self, n: u32) {
+        if self.state(n) != State::Off || self.busy.contains(&n) || self.closing.is_some() { return; }
+        let Some(d) = self.conf.devices.get(&n) else { return };
+        let mut c = Command::new(self.here.join("tinydroid-multi.exe"));
+        let shared = self.here.join("shared");
+        c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--share"]).arg(&shared);
+        if let Some((w, h)) = cover(d) { c.args(["--fold", &format!("{w}x{h}")]); }
+        let r = fs::create_dir_all(&shared).and_then(|()| -> io::Result<()> {
+            let mut slots = self.slots.lock().unwrap();
+            if let std::collections::btree_map::Entry::Vacant(e) = slots.entry(n) { e.insert(sys::Slot::new(self.main)?); }
+            slots[&n].run(&mut c)
+        });
+        match r { Ok(()) => { self.opened.insert(n, Instant::now()); } Err(e) => self.tell(format!("{} không mở được: {e}", self.name(n))) }
+    }
+    fn stop(&mut self, n: u32) {
+        match self.state(n) {
+            State::On => sys::tell(self.seen(n).wnd, CLOSE, 0),
+            State::Opening => { self.opened.remove(&n); self.seen.remove(&n); self.slots.lock().unwrap().remove(&n); } // chưa có cửa sổ để bảo tắt
+            _ => {}
+        }
+    }
+    fn start_all(&mut self) { for n in self.all() { self.start(n); } }
+    fn stop_all(&mut self) { for n in self.running() { self.stop(n); } }
+    fn restart(&mut self, n: u32) { self.after.insert(n); self.stop(n); }
+    fn all(&self) -> Vec<u32> { self.conf.devices.keys().copied().collect() }
+    fn running(&self) -> Vec<u32> { self.conf.devices.keys().copied().filter(|n| self.state(*n) == State::On).collect() }
+    fn pick(&mut self, n: u32) { if self.chosen != n { self.chosen = n; self.fps.clear(); self.hinge = None; self.ask_fps(n); self.ask_hinge(n); } }
+    fn put(&mut self, f: Form) {
+        let d = Dev { name: f.d.name.trim().into(), ..f.d };
+        let Some(n) = f.n.or_else(|| self.free()) else { return self.tell(format!("Tối đa {MOST} máy")) };
+        self.conf.devices.insert(n, d);
+        if f.n.is_none() { self.pick(n); }
+        self.save();
+    }
+    /// name: tên droiddesk.exe xin cho bản sao
+    fn duplicate(&mut self, n: u32, name: Option<String>) {
+        let Some(m) = self.free() else { return self.tell(format!("Tối đa {MOST} máy")) };
+        let mut d = self.conf.devices[&n].clone();
+        d.name = name.clone().unwrap_or(d.name + "_copy");
+        self.busy.insert(n);
+        self.tell("Đang chép dữ liệu…");
+        let (a, b, here) = (self.folder(n), self.folder(m), self.here.clone());
+        let marked = fs::write(sys::mark(&here, m), ""); // ngay bây giờ: giữ chỗ cho số m
+        self.bg(move || { let r = marked.and_then(|()| if a.exists() { sys::fits(&here, sys::weigh(&a)).and_then(|()| sys::copy(&a, &b)) } else { Ok(()) }); if r.is_err() { let _ = sys::undo_copy(&here, m); } r }, move |s, r| {
+            s.busy.remove(&n);
+            let r = r.and_then(|()| {
+                s.conf.devices.insert(m, d);
+                // không ghi được danh sách thì lần mở sau sẽ không thấy bản sao: coi như chép hỏng
+                s.try_save().inspect_err(|_| { s.conf.devices.remove(&m); let h = s.here.clone(); s.bg(move || sys::undo_copy(&h, m), |_, _| ()); })
+            });
+            match r { Ok(()) => { let _ = fs::remove_file(sys::mark(&s.here, m)); s.weigh(vec![m]); s.tell("Đã nhân bản"); } Err(e) => { if let Some(x) = name { s.failed.lock().unwrap().insert(x, e.raw_os_error().unwrap_or(ERROR_GEN_FAILURE)); } s.tell(format!("Không nhân bản được: {}", sys::why(&e))) } }
+        });
+    }
+    fn delete(&mut self, n: u32) {
+        if self.state(n) != State::Off || !self.busy.insert(n) { return; }
+        let f = self.folder(n);
+        self.bg(move || if f.exists() { fs::remove_dir_all(f) } else { Ok(()) }, move |s, r| {
+            s.busy.remove(&n);
+            if let Err(e) = r { return s.tell(format!("Không xóa được: {e}")); }
+            if matches!(&s.ask, Some(Ask::Delete(m) | Ask::Form(Form { n: Some(m), .. })) if *m == n) { s.ask = None; } // số này có thể sang máy khác
+            s.conf.devices.remove(&n); s.disk.remove(&n); s.slots.lock().unwrap().remove(&n); s.seen.remove(&n);
+            if s.chosen == n { s.pick(s.conf.devices.keys().next().copied().unwrap_or(0)); }
+            s.save();
+        });
+    }
+
+    // ---- lệnh cho máy đang chọn ----
+    fn press(&self, code: usize) { sys::tell(self.seen(self.chosen).wnd, TOLD, code); }
+    fn network(&mut self) {
+        let off = fs::read_to_string(self.folder(self.chosen).join("network")).is_ok_and(|x| x.trim() == "0");
+        self.press(0);
+        self.tell(format!("{}: {} mạng", self.name(self.chosen), if off { "bật" } else { "tắt" }));
+    }
+    fn turn(&self) { let n = self.chosen; self.bg(move || sys::shell(n, "rotate", 5), |s, r| if let Err(e) = r { s.tell(format!("Không xoay được: {e}")) }); }
+    fn ask_fps(&self, n: u32) {
+        if self.state(n) == State::On { self.bg(move || sys::shell(n, "fps", 5), move |s, r| if let (Ok(r), true) = (r, n == s.chosen) { s.fps = String::from_utf8_lossy(&r).split_whitespace().next().unwrap_or("").trim_end_matches(':').into() }); }
+    }
+    fn set_fps(&self, f: &'static str) { let n = self.chosen; self.bg(move || sys::shell(n, &format!("fps {f}"), 5), move |s, _| s.ask_fps(n)); }
+    fn ask_hinge(&self, n: u32) {
+        if self.state(n) == State::On && self.conf.devices.get(&n).and_then(cover).is_some() { self.bg(move || sys::shell(n, "hinge", 5), move |s, r| if let (Ok(r), true) = (r, n == s.chosen) { s.hinge = String::from_utf8_lossy(&r).trim().parse().ok(); }); }
+    }
+    /// Đang kéo: mỗi lúc một lệnh, xong thì gửi góc mới nhất
+    fn fold(&mut self, deg: u32) {
+        self.hinge = Some(deg);
+        if std::mem::replace(&mut self.folding, true) { return; }
+        let n = self.chosen;
+        self.bg(move || sys::shell(n, &format!("hinge {deg}"), 5), move |s, r| {
+            s.folding = false;
+            match r { Err(e) => { s.tell(format!("Không gập được: {e}")); s.ask_hinge(n); } Ok(_) => if let (Some(d), true) = (s.hinge.filter(|d| *d != deg), n == s.chosen) { s.fold(d) } }
+        });
+    }
+    fn shoot(&self) {
+        let name: String = self.name(self.chosen).chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let (n, dir) = (self.chosen, self.conf.shots.clone());
+        self.bg(move || {
+            let p = sys::shell(n, "screencap -p", 20)?;
+            if !p.starts_with(b"\x89PNG") { return Err(io::Error::other("máy không trả ảnh")); }
+            fs::create_dir_all(&dir)?;
+            let f = format!("{name}-{}.png", sys::stamp());
+            fs::write(dir.join(&f), p).map(|_| f)
+        }, |s, r| s.tell(match r { Ok(f) => format!("Đã lưu {f}"), Err(e) => format!("Không chụp được: {e}") }));
+    }
+    fn show(&mut self, dir: PathBuf) { if let Err(e) = fs::create_dir_all(&dir).and_then(|_| Command::new("explorer").arg(&dir).spawn()) { self.tell(format!("Không mở được thư mục: {e}")); } }
+    fn install(&mut self, n: u32, files: Vec<PathBuf>) {
+        let (exe, name) = (self.conf.adb.clone(), self.name(n).to_owned());
+        self.tell(format!("{name}: đang cài…"));
+        self.bg(move || {
+            for f in &files {
+                let r = sys::adb(&exe, &["-s".as_ref(), sys::serial(n).as_ref(), "install".as_ref(), "-r".as_ref(), f.as_os_str()]).map_err(|e| e.to_string())?;
+                let x = String::from_utf8_lossy(&[r.stdout, r.stderr].concat()).trim().to_owned();
+                if !x.contains("Success") { return Err(x.lines().last().unwrap_or("lỗi").to_owned()); }
+            }
+            Ok(files.len())
+        }, move |s, r| s.tell(match r { Ok(k) => format!("{name}: đã cài {k} app"), Err(e) => format!("{name}: {e}") }));
+    }
+    fn adb_again(&mut self) {
+        let exe = self.conf.adb.clone();
+        self.tell("Đang nối ADB…");
+        self.bg(move || sys::adb(&exe, &["start-server".as_ref()]), |s, r| s.tell(match r { Ok(o) if o.status.success() => "ADB đã sẵn sàng".into(), Ok(_) => "ADB không khởi động được".into(), Err(e) => format!("ADB lỗi: {e}") }));
+    }
+    fn setup_cli(&self) {
+        let mut c = Command::new(self.here.join("droiddesk.exe"));
+        c.arg("setup").creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        self.bg(move || c.output(), |s, r| s.tell(match r { Ok(o) if o.status.success() => "Đã cài CLI. Mở terminal hay phiên AI mới để dùng".into(), Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(), Err(e) => format!("Không chạy được droiddesk.exe: {e}") }));
+    }
+    fn dialog(&mut self, what: Choose, frame: &eframe::Frame) {
+        let d = rfd::FileDialog::new().set_parent(frame);
+        let n = self.chosen;
+        match what {
+            Choose::Apk => { let d = d.set_title(format!("Cài lên {}", self.name(n))).add_filter("APK", &["apk"]); self.bg(move || d.pick_files(), move |s, r| if let Some(f) = r { s.install(n, f) }) }
+            Choose::Adb => { let d = d.add_filter("adb.exe", &["exe"]); self.bg(move || d.pick_file(), |s, r| if let Some(f) = r { s.adb_e = f.display().to_string(); s.set_adb() }) }
+            Choose::Shots => { let d = d.set_directory(&self.conf.shots); self.bg(move || d.pick_folder(), |s, r| if let Some(f) = r { s.shots_e = f.display().to_string(); s.set_shots() }) }
+        }
+    }
+    fn set_adb(&mut self) { if self.adb_e != self.conf.adb { if Path::new(&self.adb_e).is_file() { self.conf.adb = self.adb_e.clone(); self.save(); } else { self.adb_e = self.conf.adb.clone(); self.tell("Đường dẫn không đúng, giữ giá trị cũ"); } } }
+    fn set_shots(&mut self) { let p = PathBuf::from(&self.shots_e); if p != self.conf.shots { if p.is_absolute() { self.conf.shots = p; self.save(); } else { self.shots_e = self.conf.shots.display().to_string(); self.tell("Đường dẫn không đúng, giữ giá trị cũ"); } } }
+}
+
+impl eframe::App for Studio {
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        while let Ok(f) = self.jobs.try_recv() { f(self); }
+        let now: BTreeMap<u32, Seen> = self.slots.lock().unwrap().iter().map(|(n, s)| (*n, s.seen)).collect();
+        let was = std::mem::replace(&mut self.seen, now);
+        for (n, s) in self.seen.clone() {
+            let had = was.get(&n).is_some_and(|x| x.wnd != 0);
+            if s.wnd != 0 && !had {
+                self.opened.remove(&n);
+                self.bg(|| thread::sleep(Duration::from_millis(2500)), move |s, _| { s.ask_fps(n); s.ask_hinge(n); }); // Android trả lời sau cửa sổ một lúc
+            }
+            if s.wnd == 0 && had { self.weigh(vec![n]); if n == self.chosen { self.fps.clear(); self.hinge = None; } }
+            if s.procs == 0 && self.opened.get(&n).is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+                self.opened.remove(&n);
+                let f = self.folder(n);
+                self.tell(format!("{} không mở được. Xem {}\\tinydroid.log", self.name(n), f.file_name().unwrap_or_default().display()));
+            }
+            if self.state(n) == State::Off && self.after.remove(&n) { self.start(n); }
+        }
+        // Đóng bảng: bảo các máy tắt đàng hoàng trước, tối đa 8 giây
+        let busy = self.seen.values().any(|s| s.wnd != 0 || s.procs > 0);
+        if ctx.input(|i| i.viewport().close_requested()) && busy && self.closing.is_none_or(|t| t.elapsed() < Duration::from_secs(8)) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.closing.is_none() { self.closing = Some(Instant::now()); self.after.clear(); self.tell("Đang tắt các máy…"); self.stop_all(); }
+        }
+        if let Some(t) = self.closing { if !busy || t.elapsed() > Duration::from_secs(8) { ctx.send_viewport_cmd(ViewportCommand::Close); } }
+        if self.closing.is_some() || !self.opened.is_empty() { ctx.request_repaint_after(Duration::from_millis(200)); }
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.draw(ui);
+        if let Some(c) = self.choose.take() { self.dialog(c, frame); }
+    }
+}
+
+fn main() -> eframe::Result {
+    let here = here();
+    let say = |x: String| { rfd::MessageDialog::new().set_title(TITLE).set_description(x).show(); };
+    if !sys::only_one(TITLE) { return Ok(()); }
+    let conf = match fs::read_to_string(here.join("devices.json")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Conf::default(),
+        r => match r.map_err(|e| e.to_string()).and_then(|x| serde_json::from_str(&x).map_err(|e| e.to_string())) { Ok(c) => c, Err(e) => { say(format!("Không đọc được devices.json: {e}")); return Ok(()); } } // không ghi đè danh sách máy của người dùng
+    };
+    let view = egui::ViewportBuilder::default().with_title(TITLE).with_icon(ui::app_icon()).with_decorations(false).with_drag_and_drop(false).with_inner_size([1500.0, 1010.0]).with_min_inner_size([1100.0, 640.0]);
+    let r = eframe::run_native(TITLE, eframe::NativeOptions { viewport: view, centered: true, ..Default::default() }, Box::new(|c| {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(w) = c.window_handle()?.as_raw() else { return Err("cần Windows".into()) };
+        ui::style(&c.egui_ctx);
+        Ok(Box::new(Studio::new(c.egui_ctx.clone(), w.hwnd.get(), here, conf)))
+    }));
+    if let Err(e) = &r { say(format!("Không mở được cửa sổ: {e}")); }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Tệp của bản Python (còn "sync") phải đọc được, và ghi lại thì không còn nó
+    #[test]
+    fn old_conf() {
+        let c: Conf = serde_json::from_str(r#"{"devices":{"12":{"name":"Máy","w":720,"h":1280,"dpi":320,"sync":true}},"adb":"a","shots":"C:\\s","autostart":true,"sync":true}"#).unwrap();
+        assert_eq!(c.devices[&12], Dev { name: "Máy".into(), w: 720, h: 1280, dpi: 320 });
+        let x = serde_json::to_string(&c).unwrap();
+        assert!(!x.contains("sync"));
+        assert_eq!(serde_json::from_str::<Conf>(&x).unwrap().devices, c.devices);
+    }
+}

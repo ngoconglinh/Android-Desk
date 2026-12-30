@@ -1,0 +1,69 @@
+# DroidDesk Studio
+
+Chạy và điều khiển nhiều máy ảo Android nhẹ cùng lúc trên Windows, từ một cửa sổ hoặc từ dòng lệnh để AI dùng được. Dựa trên [Tinydroid](https://github.com/zhinea/tinydroid) v0.11.5.
+
+Đây là dự án không chính thức, không liên quan đến tác giả Tinydroid hay Google.
+
+| Thư mục | Nội dung |
+|---|---|
+| `studio/` | `droiddesk-studio.exe`: bảng điều khiển; `droiddesk.exe`: dòng lệnh |
+| `tinydroid/` | bản vá trên Tinydroid v0.11.5: chạy nhiều máy cùng lúc, máy gập (`--fold`, `adb shell hinge 0-180`) |
+
+## Build
+
+Cần Rust với target `x86_64-pc-windows-gnu` và mingw-w64.
+
+```
+cd studio
+cargo test
+cargo build --release
+```
+
+Tinydroid đã vá (chạy ở thư mục gốc của repo):
+
+```
+git clone https://github.com/zhinea/tinydroid tinydroid-src
+cd tinydroid-src
+git checkout v0.11.5
+git apply ../tinydroid/tinydroid-v0.11.5.patch
+cargo build --release -p tinydroid --no-default-features --target x86_64-pc-windows-gnu
+```
+
+Bản vá sửa cả phần Java, nên phải build lại `tinydroid.dex` trong `image/`: xem `docs/building.md` của Tinydroid.
+
+## Cài
+
+Đặt chung một thư mục:
+
+- `droiddesk-studio.exe`, đổi tên thành `DroidDesk Studio.exe`
+- `droiddesk.exe`
+- `tinydroid.exe` đã vá, đổi tên thành `tinydroid-multi.exe`
+- thư mục `image` từ gói Tinydroid v0.11.5 cho Windows, với `system/framework/tinydroid.dex` đã build lại
+
+Mở `DroidDesk Studio.exe` một lần, chọn đường dẫn `adb.exe` trong cài đặt, rồi chạy `droiddesk setup` để thêm vào PATH và cài hướng dẫn (skill) cho AI.
+
+## Dòng lệnh
+
+```
+droiddesk list
+droiddesk start 2
+droiddesk install 2 app.apk
+droiddesk screen 2                      # đọc màn hình thành chữ và tọa độ
+droiddesk tap 2 "Sign in"
+droiddesk shot 2 anh.png
+droiddesk create "máy thử" 1080x2400@420
+droiddesk copy 2 "bản sao"              # cả app và dữ liệu
+droiddesk rename 5 "tên mới"
+droiddesk resize 5 1600x2560@320
+droiddesk delete 5 "tên mới"
+```
+
+Chạy `droiddesk` không tham số để xem đủ lệnh. Nhân bản, sửa, xóa cần máy đang tắt. `screen`, `tap`, `text`, `key`, `swipe` chỉ dùng được với app debuggable, đúng theo giới hạn của Tinydroid.
+
+## Giấy phép
+
+Tinydroid và bản vá trong `tinydroid/` theo [PolyForm Noncommercial 1.0.0](tinydroid/LICENSE): miễn phí cho mục đích phi thương mại, dùng trong kinh doanh cần mua giấy phép của tác giả Tinydroid.
+
+> Required Notice: Copyright The Tinydroid Authors (https://github.com/zhinea/tinydroid)
+>
+> Required Notice: Tinydroid is free for noncommercial use. Business use needs a paid license: fadla@biome.id

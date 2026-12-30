@@ -1,0 +1,789 @@
+diff --git a/core/src/adb/cmds.rs b/core/src/adb/cmds.rs
+index 94ec3ab..0043873 100644
+--- a/core/src/adb/cmds.rs
++++ b/core/src/adb/cmds.rs
+@@ -239,7 +239,7 @@ fn owner(p: &str) -> (u32, u32) {
+ }
+ const BUILTIN: [&str; 26] = [":", ".", "source", "true", "false", "cd", "pwd", "echo", "printf", "test", "[", "[[", "export", "unset", "set", "shift", "exit", "return", "break", "continue", "read", "exec", "eval", "type", "command", "local"];
+ const PROGRAMS: [&str; 100] = ["am", "appops", "awk", "base64", "basename", "bugreport", "cal", "cat", "chcon", "chmod", "chown", "chgrp", "clear", "cmd", "cmp", "content", "cp", "cut", "date", "dd", "df", "dirname", "dmesg", "du", "dumpsys", "env", "expr", "file", "find", "free", "getenforce", "getprop", "grep", "egrep", "fgrep", "groups", "head", "hostname", "id", "ime", "input", "kill", "killall", "ln", "logcat", "log", "ls", "md5sum", "mkdir", "mktemp", "monkey", "more", "mount", "mv", "netstat", "nl", "nohup", "pgrep", "pidof", "pkill", "pm", "printenv", "ps", "readlink", "realpath", "reboot", "restorecon", "rev", "rm", "rmdir", "run-as", "screencap", "sed", "seq", "service", "setenforce", "setprop", "settings", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "svc", "sync", "tac", "tail", "tee", "time", "timeout", "top", "touch", "toybox", "tr", "uiautomator", "uname", "uniq", "uptime", "wc"];
+-const MORE: [&str; 17] = ["game", "gl", "cores", "web", "rotate", "which", "whoami", "wm", "xargs", "xxd", "yes", "start", "stop", "umask", "fps", "rate", "help"];
++const MORE: [&str; 18] = ["game", "gl", "cores", "web", "rotate", "hinge", "which", "whoami", "wm", "xargs", "xxd", "yes", "start", "stop", "umask", "fps", "rate", "help"];
+ pub fn find(cx: &Cx, n: &str) -> Option<String> { if cx.app() && exec::hidden(n) { None } else if PROGRAMS.contains(&n) || MORE.contains(&n) && n != "umask" { Some(format!("/system/bin/{n}")) } else { None } }
+ /// Every program that can be started by its name
+ pub fn names() -> impl Iterator<Item = &'static str> { PROGRAMS.iter().chain(MORE.iter()).copied() }
+diff --git a/core/src/adb/droid.rs b/core/src/adb/droid.rs
+index 2654937..a4235b3 100644
+--- a/core/src/adb/droid.rs
++++ b/core/src/adb/droid.rs
+@@ -165,6 +165,14 @@ pub async fn run(sh: &mut Sh, a: &[String], name: &str, fd: &Fds) -> Option<i32>
+             say(format!("Processor cores for apps: {}\n{so}{}", if one { "one" } else { "automatic, up to four while there is much to compute" }, if v.is_empty() { "" } else { "The new choice is for the next app that opens\n" })).await
+         }
+         "rotate" => { let v = arg(1); if !matches!(v, "" | "0" | "1" | "2" | "3") { return Some(err(format!("usage: {name} [0|1|2|3]\n")).await); } cx.m().turn(v); 0 }
++        "hinge" => {
++            if !cx.vm().props.iter().any(|p| p.0 == "tinydroid.fold") { return Some(err("hinge: this device does not fold\n".into()).await); }
++            let v = arg(1);
++            if v.is_empty() { let b = cx.system(|vm| vm.ext.files.slurp("/data/system/prefs")).unwrap_or_default(); return Some(say(format!("{}\n", String::from_utf8_lossy(&b).lines().find_map(|l| l.strip_prefix("fold=")).unwrap_or("180"))).await); }
++            let Some(n) = v.parse::<u32>().ok().filter(|n| *n <= 180) else { return Some(err(format!("usage: {name} [0-180]\n")).await) };
++            cx.m().fold(&n.to_string());
++            0
++        }
+         "rate" => {
+             // how even: the times between pictures
+             let s = arg(1).parse::<f64>().unwrap_or(5.).clamp(0.5, 600.);
+@@ -179,7 +187,7 @@ pub async fn run(sh: &mut Sh, a: &[String], name: &str, fd: &Fds) -> Option<i32>
+         HELP => {
+             let l = [("fps", "[30|60|90|120|dynamic]", "frames per second; without a number: what is chosen now"), ("rate", "[SECONDS]", "count the frames that are shown, and how even the time between them is"), ("game", "[on|off|auto]", "game mode: smooth, and RAM has no limit"),
+                 ("gl", "[auto|gpu|cpu]", "what draws OpenGL: the graphics card or the processor"), ("cores", "[auto|1]", "how many processor cores apps may use"), ("web", "[auto|always|off]", "when web pages may start the browser of this computer"),
+-                ("rotate", "[0|1|2|3]", "turn the screen, if the app wants that"), ("dumpsys", "meminfo", "what RAM is used for"), ("dumpsys", "diskstats", "how much was written to the disk since Tinydroid was opened"), ("top", "-n 1", "the threads that work most")];
++                ("rotate", "[0|1|2|3]", "turn the screen, if the app wants that"), ("hinge", "[0-180]", "how far a phone that folds is open, in degrees (--fold)"), ("dumpsys", "meminfo", "what RAM is used for"), ("dumpsys", "diskstats", "how much was written to the disk since Tinydroid was opened"), ("top", "-n 1", "the threads that work most")];
+             let l: String = l.iter().map(|(c, a, t)| format!("  {:<28} {t}\n", format!("{c} {a}"))).collect();
+             say(format!("This is Android's shell, the same as adb shell. What Tinydroid adds:\n{l}Others: pm list packages, am start -n PACKAGE/.ACTIVITY, input tap X Y, screencap -p /sdcard/a.png, logcat -d, ls /sdcard\n")).await
+         }
+diff --git a/core/src/adb/exec.rs b/core/src/adb/exec.rs
+index 1b54539..4229d1f 100644
+--- a/core/src/adb/exec.rs
++++ b/core/src/adb/exec.rs
+@@ -35,13 +35,13 @@ const INT: i32 = 2;
+ const TERM: i32 = 15;
+ 
+ /// Programs that a phone does not have, or that are not for apps
+-pub fn hidden(n: &str) -> bool { matches!(n, "fps" | "game" | "gl" | "cores" | "web" | "rotate" | "rate" | "help" | "start" | "stop") }
++pub fn hidden(n: &str) -> bool { matches!(n, "fps" | "game" | "gl" | "cores" | "web" | "rotate" | "hinge" | "rate" | "help" | "start" | "stop") }
+ /// May a program of an app do this? The answer of a phone if not: exit code and complaint.
+ pub fn refused(name: &str, a: &[String]) -> Option<(i32, String)> {
+     let w = |i: usize| a.get(i).map_or("", |x| x.as_str());
+     let deny = |s: String| Some((255, s));
+     match name {
+-        "fps" | "game" | "gl" | "cores" | "web" | "rotate" | "rate" | "help" => Some((127, format!("/system/bin/sh: {}: inaccessible or not found\n", a[0]))),
++        "fps" | "game" | "gl" | "cores" | "web" | "rotate" | "hinge" | "rate" | "help" => Some((127, format!("/system/bin/sh: {}: inaccessible or not found\n", a[0]))),
+         "input" | "monkey" | "uiautomator" | "svc" | "content" | "appops" | "ime" | "run-as" | "start" | "stop" => deny(format!("{name}: Permission denied\n")),
+         "reboot" => Some((1, "reboot: Operation not permitted\n".into())),
+         "screencap" => Some((1, "Capturing failed.\n".into())),
+diff --git a/core/src/fw/bits.rs b/core/src/fw/bits.rs
+index a86a24d..7ade6ff 100644
+--- a/core/src/fw/bits.rs
++++ b/core/src/fw/bits.rs
+@@ -95,10 +95,11 @@ pub fn register(n: &mut Nats) {
+     n.n("waitpid", |vm, _| errno(vm, "waitpid", 10));
+     n.n("getpgid", |_, _| Ok(4321));
+ 
+-    // no sensors: the first one is not there
++    // no sensors but that of a hinge, if there is one (Fold)
+     n.class("Landroid/hardware/SystemSensorManager;");
+-    for s in ["nativeClassInit", "nativeGetSensorAtIndex", "nativeGetDynamicSensors", "nativeIsDataInjectionEnabled", "nativeDestroyDirectChannel"] { n.n(s, |_, _| Ok(0)); }
++    for s in ["nativeClassInit", "nativeGetDynamicSensors", "nativeIsDataInjectionEnabled", "nativeDestroyDirectChannel"] { n.n(s, |_, _| Ok(0)); }
+     n.n("nativeCreate", |_, _| Ok(1));
++    n.n("nativeGetSensorAtIndex", |vm, a| { let c = vm.boot("Ltinydroid/Fold;"); let m = vm.method(c, "sensor", "(Landroid/hardware/Sensor;I)Z"); Err(Trap::call(m, &[a.r(2), a.r(3)])) });
+ 
+     // no microphone: how much room a recording would need can be told, making one fails as when the microphone is taken
+     n.class("Landroid/media/AudioRecord;");
+diff --git a/core/src/fw/device.rs b/core/src/fw/device.rs
+index cb507a5..714cd52 100644
+--- a/core/src/fw/device.rs
++++ b/core/src/fw/device.rs
+@@ -8,7 +8,12 @@ pub fn register(n: &mut Nats) {
+     for s in ["nativeCreateDirectChannel", "nativeConfigDirectChannel"] { n.n(s, |_, _| Ok(0)); }
+     n.n("nativeSetOperationParameter", |_, _| Ok(-1i32 as u32 as u64));
+     n.class("Landroid/hardware/SystemSensorManager$BaseEventQueue;");
+-    for s in ["nativeInitBaseEventQueue", "nativeEnableSensor", "nativeDisableSensor", "nativeDestroySensorEventQueue", "nativeFlushSensor", "nativeInjectSensorData"] { n.n(s, |_, _| Ok(0)); }
++    for s in ["nativeFlushSensor", "nativeInjectSensorData"] { n.n(s, |_, _| Ok(0)); }
++    // (a queue is a number that needs no more than 32 bits)
++    n.n("nativeInitBaseEventQueue", |vm, a| { let c = vm.boot("Ltinydroid/Fold;"); let m = vm.method(c, "queue", "(Ljava/lang/ref/WeakReference;Landroid/os/MessageQueue;)J"); Err(Trap::call(m, &[a.r(2), a.r(3)])) });
++    n.n("nativeEnableSensor", |vm, a| { let c = vm.boot("Ltinydroid/Fold;"); let m = vm.method(c, "listen", "(IIZ)I"); Err(Trap::call(m, &[a.u(0), a.u(2), 1])) });
++    n.n("nativeDisableSensor", |vm, a| { let c = vm.boot("Ltinydroid/Fold;"); let m = vm.method(c, "listen", "(IIZ)I"); Err(Trap::call(m, &[a.u(0), a.u(2), 0])) });
++    n.n("nativeDestroySensorEventQueue", |vm, a| { let c = vm.boot("Ltinydroid/Fold;"); let m = vm.method(c, "end", "(I)V"); Err(Trap::call(m, &[a.u(0)])) });
+     // none: which volume belongs to what sounds is then said by the usual table (AudioAttributes)
+     n.class("Landroid/media/audiopolicy/AudioProductStrategy;"); n.n("native_list_audio_product_strategies", |_, _| Ok(0));
+     n.class("Landroid/media/audiopolicy/AudioVolumeGroup;"); n.n("native_list_audio_volume_groups", |_, _| Ok(0));
+diff --git a/core/src/fw/os.rs b/core/src/fw/os.rs
+index 9e997b7..5648030 100644
+--- a/core/src/fw/os.rs
++++ b/core/src/fw/os.rs
+@@ -381,6 +381,7 @@ pub fn register(n: &mut Nats) {
+     });
+     n.n("display", |vm, _| { let s = &vm.ext.fw.screen; let mut v = [s.w, s.h, s.dpi, 0, s.turn]; v[3] = super::pulse::speed(vm) as i32; Ok(vm.arr_ints(&v) as u64) });
+     n.n("turn", |vm, a| { super::view::turn(vm, a.i(0)); Ok(0) });
++    n.n("fold", |vm, a| { super::view::fold(vm, a.i(0), a.i(1)); Ok(0) });
+     n.n("game", |vm, a| { game(vm, a.z(0)); Ok(0) });
+     n.n("traffic", |vm, _| { let v = vm.host.net_count().map(|x| x as i64); Ok(vm.arr_longs(&v) as u64) });
+     n.n("busy", |vm, _| {
+diff --git a/core/src/fw/view.rs b/core/src/fw/view.rs
+index 44b0d77..82c1a22 100644
+--- a/core/src/fw/view.rs
++++ b/core/src/fw/view.rs
+@@ -65,11 +65,22 @@ impl Screen {
+ }
+ /// The device is held another way. What is on the screen stays until the windows have drawn themselves in their new size.
+ pub fn turn(vm: &mut Vm, r: i32) {
+-    let until = vm.host.now() + 2_500_000_000;
+     let s = &mut vm.ext.fw.screen;
+     if r & 3 == s.turn { return; }
+     if (r ^ s.turn) & 1 != 0 { (s.w, s.h) = (s.h, s.w); }
+     s.turn = r & 3;
++    reshaped(vm);
++}
++/// The device was folded or opened: it has another screen now, of this size the way it was made.
++pub fn fold(vm: &mut Vm, w: i32, h: i32) {
++    let s = &mut vm.ext.fw.screen;
++    if s.made() == (w, h) { return; }
++    (s.w, s.h) = if s.turn & 1 != 0 { (h, w) } else { (w, h) };
++    reshaped(vm);
++}
++fn reshaped(vm: &mut Vm) {
++    let until = vm.host.now() + 2_500_000_000;
++    let s = &mut vm.ext.fw.screen;
+     let (w, h) = (s.w, s.h);
+     s.damage = IRect::new(0, 0, w, h);
+     if s.seq != 0 { s.wait = until; }
+diff --git a/core/src/machine.rs b/core/src/machine.rs
+index 6490b1b..cd2358e 100644
+--- a/core/src/machine.rs
++++ b/core/src/machine.rs
+@@ -472,6 +472,8 @@ impl Machine {
+     /// Hold the device another way: 0 to 3 quarters of a turn; "" for the other one of upright and lying. It counts for apps that do not ask for
+     /// one of them.
+     pub fn turn(&mut self, how: &str) { self.tell("Ltinydroid/Wm;", "user(Ljava/lang/String;)V", how) }
++    /// Open a phone that folds so far, 0 to 180 degrees
++    pub fn fold(&mut self, deg: &str) { self.tell("Ltinydroid/Fold;", "to(Ljava/lang/String;)V", deg) }
+     /// Who draws OpenGL from the next app on: "gpu", "cpu", or "auto" as it fits
+     pub fn gl(&mut self, how: &str) { self.tell("Ltinydroid/Prefs;", "gl(Ljava/lang/String;)V", how) }
+     /// May native code use several processors, from the next app on: "auto", or "1" for one only
+diff --git a/docs/usage.md b/docs/usage.md
+index 88966c9..e7d42f4 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -110,6 +110,7 @@ The port is open to this computer only, and it does not ask for a key. The shell
+ | `--gl gpu`, `cpu`, `auto` | who draws OpenGL |
+ | `--landscape` | hold the device lying, for apps that do not mind |
+ | `--size WxH`, `--dpi N` | another screen, for example `--size 1080x1920 --dpi 480` |
++| `--fold WxH` | a phone that folds: this is the size of its cover, `--size` that of the open screen. `adb shell hinge 0` to `hinge 180` folds and opens it |
+ | `--locale id-ID` | another language and country than that of the computer |
+ | `--565` | 16-bit colours, which takes less memory |
+ | `--budget MB` | above this, pages of files are released and unused memory is packed (50) |
+diff --git a/host/src/main.rs b/host/src/main.rs
+index 42c0053..0e92e7a 100644
+--- a/host/src/main.rs
++++ b/host/src/main.rs
+@@ -210,6 +210,7 @@ const HELP: &str = "  --serve PORT     show the screen at http://localhost:PORT
+   --link ADDRESS   from the browser of this computer: an address for an app that waits for one (always the last option)
+   --console        a shell of the device, for commands such as fps, rate, game, rotate, pm, am, input (help lists them)
+   --size WxH --dpi N --locale id-ID --565
++  --fold WxH: a phone that folds, with this size for its cover
+   --sys DIR --data DIR     system image and storage
+   --script \"...\"  headless: wait ms; tap x y; swipe x y x y ms; key n; text s; rotate 0|1; shot f.png; mem.
+                    What touches or reads an app (tap, swipe, key, text ...) works for apps under development (android:debuggable)
+@@ -261,6 +262,7 @@ fn main() {
+             #[cfg(windows)]
+             "--offline" => { off = true; i -= 1; }
+             "--no-stats" | "--no-telemetry" => { tally::off(); i -= 1; }
++            "--fold" => { let (w, h) = v.split_once('x').unwrap(); let _: (u16, u16) = (w.parse().unwrap(), h.parse().unwrap()); o.cfg.props.push(("tinydroid.fold".into(), v)); }
+             "--dpi" => o.cfg.dpi = v.parse().unwrap(),
+             "--fps" => o.cfg.props.push(("tinydroid.fps".into(), v.parse::<u32>().unwrap_or(0).to_string())),
+             "--console" => { o.console = true; i -= 1; }
+@@ -380,6 +382,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
+     // (the settings lie in its folder)
+     #[cfg(windows)]
+     if o.window { window_first(&mut o)?; }
++    folded(&mut o);
+     // (a program, or another app of the same device, comes later than that)
+     if o.age == 0. && !o.program { old::adopt(&o.data); }
+     // language, time zone and clock are those of this computer, unless somebody has chosen others for the device or just for this time
+@@ -866,6 +869,15 @@ fn sharp(o: &Opt, data: &str) -> Option<(i32, i32, i32)> {
+     let slow = slow("heavy").into_iter().chain(os::battery().and_then(|_| slow("heavy-battery"))).min();
+     match slow { Some(n) if most.0 >= n => os::window::less(n), _ => Some(most) }
+ }
++/// A phone that folds: Java hears both sizes, the cover first, and the screen is the one that can be seen as far as it was opened last (java/tinydroid/Fold.java).
++fn folded(o: &mut Opt) {
++    let Some((_, v)) = o.cfg.props.iter_mut().find(|p| p.0 == "tinydroid.fold") else { return };
++    let n: Vec<i32> = v.split('x').filter_map(|n| n.parse().ok()).collect();
++    let [w, h] = n[..] else { return }; // (done already)
++    *v = format!("{v}x{}x{}", o.cfg.w, o.cfg.h);
++    let set = disk::text(format!("{}/data/system/prefs", o.data)).unwrap_or_default();
++    if set.lines().find_map(|l| l.strip_prefix("fold=")?.parse().ok()).unwrap_or(180) < 45 { o.cfg.w = w; o.cfg.h = h; }
++}
+ /// Before anything is read: which folder, and which size?
+ #[cfg(windows)]
+ fn window_first(o: &mut Opt) -> Result<(), String> {
+@@ -877,7 +889,8 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
+     if let Some(d) = same { o.data = d; } else {
+         // a folder that belongs to all users cannot be written to. One that somebody looks at just now (a scanner for viruses) can, a moment later
+         let can = |d: &str| std::fs::create_dir_all(format!("{d}/data/cache")).is_ok() && std::fs::write(format!("{d}/data/cache/.w"), "").is_ok();
+-        if !(0..8).any(|k| { if k > 0 { std::thread::sleep(std::time::Duration::from_millis(60)); } can(&o.data) }) { if let Ok(l) = std::env::var("LOCALAPPDATA") { o.data = w::elsewhere(&l); } }
++        // (not into another one instead: the claim is for this one, and that one may be somebody else's)
++        if !(0..8).any(|k| { if k > 0 { std::thread::sleep(std::time::Duration::from_millis(60)); } can(&o.data) }) { return Err(format!("{}: read-only. Give another folder with --data.", o.data)); }
+     }
+     std::fs::create_dir_all(format!("{}/data/cache", o.data)).map_err(|e| format!("{}: {e}", o.data))?;
+     let d = std::path::absolute(&o.data).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+@@ -890,6 +903,7 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
+     if o.cfg.net { o.cfg.net = disk::text(format!("{d}\\network")).map_or(true, |s| s.trim() != "0"); }
+     if !std::env::args().any(|a| a == "--size") { let (x, y, z) = w::fit(); o.cfg.w = x; o.cfg.h = y; if !std::env::args().any(|a| a == "--dpi") { o.cfg.dpi = z; } }
+     if let Some((x, y, z)) = sharp(o, &d) { o.cfg.w = x; o.cfg.h = y; o.cfg.dpi = z; }
++    folded(o);
+     w::open(o.cfg.w, o.cfg.h, o.cfg.net);
+     w::dots(o.cfg.dpi);
+     Ok(())
+diff --git a/host/src/one.rs b/host/src/one.rs
+index 4711622..5fc8f32 100644
+--- a/host/src/one.rs
++++ b/host/src/one.rs
+@@ -1,5 +1,5 @@
+-//! One device on this computer, whoever starts it, and from whichever folder, copy or version of the program. It has a claim that the system keeps for a living process and lets go of when
+-//! that ends, however it ends (os::one). There is no file that somebody could delete, and no option, variable or setting for it: who wants two devices has to change this program.
++//! One device for each data folder, whoever starts it, and from whichever copy of the program: two of them would write into the same files. (Changed for personal use: the original allows one
++//! on a computer, and on Linux this one still does.) It has a claim that the system keeps for a living process and lets go of when that ends, however it ends (os::one).
+ use crate::{link, os, Opt};
+ use std::sync::atomic::*;
+ use std::time::{Duration, Instant};
+@@ -16,6 +16,8 @@ pub const TAKEN: i32 = 3;
+ fn within(most: Duration) -> Claim { let t = Instant::now(); loop { match os::one::claim() { Claim::Taken if t.elapsed() < most => std::thread::sleep(Duration::from_millis(20)), c => return c } } }
+ /// Before anything is read or written: this process is the device from now on, or it ends here. `turn`: a script has started it, and it waits until the others are done.
+ pub fn claim(o: &mut Opt, turn: bool) {
++    #[cfg(windows)]
++    if let Err(e) = os::one::of(&o.data) { let e = format!("{}: {e}", o.data); eprintln!("{e}"); if o.window { os::window::say(&[&e]); } std::process::exit(1); }
+     // a program of an app needs none: it is a part of the device that has started it, and of nobody else's
+     if o.program { if !os::one::child() { eprintln!("--program: no app has started this"); std::process::exit(TAKEN); } return; }
+     // one that was ended a moment ago may still be on its way out; and on Windows whoever follows another process may be here before that has said so
+@@ -44,7 +46,7 @@ pub fn claim(o: &mut Opt, turn: bool) {
+     // in English where it goes to a terminal or a log
+     let why = |tr: fn(&'static str) -> &'static str| match &c {
+         Claim::Unknown(e) => lang::fill(tr("Tinydroid can't make sure that it is the only one on this computer: {0}"), &[e]),
+-        _ => tr("Tinydroid is already running on this computer. A computer can only run one.").to_string(),
++        _ => tr(if cfg!(windows) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
+     };
+     // (Windows does not say it. And only a process that does not have it may ask)
+     #[cfg(unix)]
+diff --git a/host/src/win/one.rs b/host/src/win/one.rs
+index 1a236d2..ae6d792 100644
+--- a/host/src/win/one.rs
++++ b/host/src/win/one.rs
+@@ -4,6 +4,7 @@
+ //! been named waits until the mutex is free. What the command line says about any of this proves nothing.
+ //! There are boxes that give each program names of its own, to run several copies of one that allows only one. But the files of Windows they let it read where these are, so the device has a
+ //! lock on one of them as well (`FILE`).
++//! In this changed version all of that is there once for each data folder (`KEY`), and not once for the computer.
+ use super::api::*;
+ use super::window::{ask, aware, say, CLASS};
+ use crate::one::{Claim, TAKEN};
+@@ -22,7 +23,7 @@ extern "system" {
+     fn LockFileEx(h: H, how: u32, zero: u32, lo: u32, hi: u32, o: *mut Overlapped) -> i32;
+ }
+ #[link(name = "user32")]
+-extern "system" { fn IsWindowVisible(w: H) -> i32; }
++extern "system" { fn IsWindowVisible(w: H) -> i32; fn SetPropW(w: H, n: *const u16, v: isize) -> i32; fn GetPropW(w: H, n: *const u16) -> isize; }
+ #[repr(C)] struct Rights { size: u32, list: *const u32, inherit: i32 }
+ /// Waiting for it and letting go of it: all that anybody may do
+ const USE: u32 = 0x10_0001;
+@@ -31,13 +32,37 @@ static LIST: [u32; 12] = [0x8004_0001, 0, 0, 0, 20, 0x1c_0002, 1, 0x14_0000, USE
+ const ALL: Rights = Rights { size: std::mem::size_of::<Rights>() as u32, list: &LIST as *const _ as *const u32, inherit: 0 };
+ /// The same for ever, whatever this program is called by then: versions with another name would run beside this one
+ const NAME: &[u8] = b"Global\\Tinydroid";
++/// Which data folder this device has: the number that Windows gives the folder itself, so that every way to write its path means the same one. Never 0
++static KEY: AtomicU64 = AtomicU64::new(0);
++/// Before everything else here. The folder is made if it is not there yet.
++pub fn of(data: &str) -> std::io::Result<()> {
++    std::fs::create_dir_all(data)?;
++    unsafe {
++        // (0x0200_0000: a folder can be opened, too)
++        let h = CreateFileW(wide(data).as_ptr(), 0, 7, 0, 3, 0x0200_0000, 0);
++        if h == BAD { return Err(std::io::Error::last_os_error()); }
++        let i = super::fs::info(h);
++        let e = std::io::Error::last_os_error();
++        CloseHandle(h);
++        let i = i.ok_or(e)?;
++        KEY.store((((i.ihi as u64) << 32 | i.ilo as u64) ^ (i.vol as u64) << 32).max(1), Ordering::Relaxed);
++    }
++    Ok(())
++}
+ /// That of the mutex, or of the event for a process. (Without the heap: a program that breaks starts the next one, too.)
+-fn name(of: Option<u32>) -> [u16; 32] {
+-    let mut b = [0u16; 32];
++fn name(of: Option<u32>) -> [u16; 48] {
++    let mut b = [0u16; 48];
+     for (to, c) in b.iter_mut().zip(NAME) { *to = *c as u16; }
+-    if let Some(p) = of { b[NAME.len()] = 32; for k in 0..8 { b[NAME.len() + 1 + k] = b"0123456789abcdef"[(p >> (28 - 4 * k) & 15) as usize] as u16; } }
++    let mut hex = |at: usize, v: u64, n: usize| { b[at] = 32; for k in 0..n { b[at + 1 + k] = b"0123456789abcdef"[(v >> (4 * (n - 1 - k)) & 15) as usize] as u16; } };
++    hex(NAME.len(), KEY.load(Ordering::Relaxed), 16);
++    if let Some(p) = of { hex(NAME.len() + 17, p as u64, 8); }
+     b
+ }
++/// The window says which folder it belongs to
++const FOLDER: &str = "TinydroidFolder";
++pub fn mark(w: H) { unsafe { SetPropW(w, wide(FOLDER).as_ptr(), KEY.load(Ordering::Relaxed) as isize); } }
++/// Is this the window of a device with our folder? One that does not say it is of a version that wants to be the only one on the computer, so it counts.
++unsafe fn ours(w: H) -> bool { let k = GetPropW(w, wide(FOLDER).as_ptr()) as u64; k == 0 || k == KEY.load(Ordering::Relaxed) }
+ /// The handle to the mutex that stays open in this process
+ static HELD: AtomicIsize = AtomicIsize::new(0);
+ /// The mutex, and whether it was not there before; then it belongs to this thread
+@@ -60,7 +85,7 @@ unsafe fn lock(ms: u128) -> bool {
+     if f == BAD { return true; }
+     let t = Instant::now();
+     loop {
+-        if LockFileEx(f, 3, 0, 1, 0, &mut Overlapped { hi: 0x7000_0000, ..Default::default() }) != 0 { WHICH.store(number(f), Ordering::Relaxed); FILE.store(f, Ordering::Relaxed); return true; }
++        if LockFileEx(f, 3, 0, 1, 0, &mut Overlapped { lo: KEY.load(Ordering::Relaxed) as u32, hi: 0x7000_0000, ..Default::default() }) != 0 { WHICH.store(number(f), Ordering::Relaxed); FILE.store(f, Ordering::Relaxed); return true; }
+         let taken = GetLastError() == 33;
+         if !taken || t.elapsed().as_millis() >= ms { CloseHandle(f); return !taken; }
+         Sleep(10);
+@@ -147,6 +172,7 @@ pub fn tell(kind: usize, s: &str) -> bool {
+         // (one that is about to go may stand beside the next one)
+         w = unsafe { FindWindowExW(0, w, wide(CLASS).as_ptr(), std::ptr::null()) };
+         if w == 0 { return false; }
++        if unsafe { !ours(w) } { continue; }
+         let mut r = 0;
+         unsafe { if SendMessageTimeoutW(w, 0x4a, 0, &c as *const Copied as isize, 2, 3000, &mut r) != 0 && r == 1 { front(w); return true; } }
+     }
+@@ -157,6 +183,7 @@ unsafe fn find() -> Option<(H, u32, bool)> {
+     loop {
+         w = FindWindowExW(0, w, wide(CLASS).as_ptr(), std::ptr::null());
+         if w == 0 { return hidden; }
++        if !ours(w) { continue; }
+         let mut p = 0;
+         GetWindowThreadProcessId(w, &mut p);
+         if IsWindowVisible(w) != 0 { return Some((w, p, true)); }
+@@ -182,7 +209,7 @@ pub fn meet(mut have: bool, files: &[String]) -> Option<i32> {
+                 if SendMessageTimeoutW(w, WELL, 0, 0, 2, 3000, &mut v) == 0 {
+                     match GetLastError() {
+                         // Windows lets nobody talk to a program with more rights
+-                        5 => { say(&[tr!("Tinydroid is already running on this computer, as administrator. A computer can only run one.")]); return Some(TAKEN); }
++                        5 => { say(&[tr!("Tinydroid is already running with this data folder, as administrator.")]); return Some(TAKEN); }
+                         // no answer in time
+                         0 | 1460 => {
+                             if ask(&[tr!("The Tinydroid that was opened before is stuck."), tr!("End it and start again?")], 0x34) != 6 { return Some(TAKEN); }
+@@ -210,7 +237,7 @@ pub fn meet(mut have: bool, files: &[String]) -> Option<i32> {
+             // it starts just now, which takes long where a scanner for viruses reads all of it first
+             Some(_) if late < 90 => {}
+             None if late < 5 => {}
+-            _ => { say(&[tr!("Tinydroid is already running on this computer: without a window, for another user or in a sandbox. A computer can only run one.")]); return Some(TAKEN); }
++            _ => { say(&[tr!("Tinydroid is already running with this data folder: without a window, for another user or in a sandbox.")]); return Some(TAKEN); }
+         }
+         std::thread::sleep(Duration::from_millis(50));
+     }
+diff --git a/host/src/win/window.rs b/host/src/win/window.rs
+index 3493252..138a338 100644
+--- a/host/src/win/window.rs
++++ b/host/src/win/window.rs
+@@ -47,11 +47,13 @@ const DIM: u32 = 0x8f7d6b;
+ const LIT: u32 = 0x432418;
+ /// The successor shows itself: this process is not needed any more.
+ const GONE: u32 = 0x8001;
++/// From the program whose window this one lies in: press this key of the device, or with 0 allow or block the network
++const TOLD: u32 = 0x8010;
+ 
+ /// Before anything asks for sizes: pixels are pixels.
+ pub fn aware() { unsafe { let f = far("user32.dll", c"SetProcessDpiAwarenessContext"); if f != 0 { let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(f); f(-4); } } }
+ fn dpi() -> i32 { unsafe { let d = GetDC(0); let v = GetDeviceCaps(d, 88); ReleaseDC(0, d); v.max(96) } }
+-fn frame(w: i32, h: i32) -> (i32, i32) { let mut r = Rect { l: 0, t: 0, r: w, b: h }; unsafe { AdjustWindowRectEx(&mut r, STYLE, 0, 0x10); } (r.r - r.l, r.b - r.t) }
++fn frame(w: i32, h: i32) -> (i32, i32) { if into() != 0 { return (w, h); } let mut r = Rect { l: 0, t: 0, r: w, b: h }; unsafe { AdjustWindowRectEx(&mut r, STYLE, 0, 0x10); } (r.r - r.l, r.b - r.t) }
+ /// The biggest usual screen that fits on this one without scaling: width, height, dots per inch
+ pub fn fit() -> (i32, i32, i32) {
+     let mut a = Rect::default();
+@@ -92,9 +94,23 @@ pub fn coarse() -> bool { let t = s(); let (n, d) = ((t.at.r - t.at.l).min(t.at.
+ /// Where the data is if nobody can write beside the program
+ pub fn elsewhere(local: &str) -> String { format!("{local}\\Tinydroid") }
+ pub fn inherit(old: H) { if unsafe { IsWindow(old) } != 0 { s().old = old; } }
++extern "system" { fn SetFocus(w: H) -> H; fn GetFocus() -> H; fn SetPropW(w: H, n: *const u16, v: isize) -> i32; }
++/// The window of another program that this device lies in (TINYDROID_INTO, which goes on to the process of every app), or 0. The device fills it, has no title and does not fill the
++/// monitor; whoever owns that window gives it the shape of the device (`TinydroidSize`).
++static INTO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
++fn into() -> H { INTO.load(std::sync::atomic::Ordering::Relaxed) as H }
++/// The window that the mouse is over
++unsafe fn beneath() -> H {
++    extern "system" { fn WindowFromPoint(p: Point) -> H; fn GetCursorPos(p: *mut Point) -> i32; }
++    let mut p = Point { x: 0, y: 0 };
++    if GetCursorPos(&mut p) == 0 { 0 } else { WindowFromPoint(p) }
++}
++/// All of the window that it lies in
++unsafe fn spread() { let mut r = Rect::default(); GetClientRect(into(), &mut r); SetWindowPos(s().wnd, 0, 0, 0, r.r, r.b, 0x14); }
+ /// Make the window. It shows up with the first picture.
+ pub fn open(w: i32, h: i32, net: bool) {
+     unsafe {
++        if let Some(p) = std::env::var("TINYDROID_INTO").ok().and_then(|v| v.parse::<H>().ok()) { if IsWindow(p) != 0 { INTO.store(p as isize, std::sync::atomic::Ordering::Relaxed); } }
+         let inst = GetModuleHandleW(std::ptr::null());
+         let name = wide(CLASS);
+         let icon = LoadIconW(inst, 1);
+@@ -103,7 +119,8 @@ pub fn open(w: i32, h: i32, net: bool) {
+         let t = s();
+         t.dev = (w, h);
+         t.net = net;
+-        t.bar = 44 * dpi() / 96;
++        // whoever owns the window around it has buttons of its own (TOLD)
++        t.bar = if into() != 0 { 0 } else { 44 * dpi() / 96 };
+         t.tick = CreateWaitableTimerExW(0, 0, 2, 0x1f_0003);
+         if t.tick == 0 { t.tick = CreateWaitableTimerExW(0, 0, 0, 0x1f_0003); }
+         let (fw, fh) = frame(w, h + t.bar);
+@@ -113,7 +130,8 @@ pub fn open(w: i32, h: i32, net: bool) {
+         let k = ((a.b - a.t) as f32 / fh as f32).min((a.r - a.l) as f32 / fw as f32).min(1.);
+         let (fw, fh) = if k < 1. { frame((w as f32 * k) as i32, ((h + t.bar) as f32 * k) as i32) } else { (fw, fh) };
+         t.zoom = k;
+-        t.wnd = CreateWindowExW(0x10, name.as_ptr(), name.as_ptr(), STYLE, (a.l + a.r - fw) / 2, (a.t + a.b - fh) / 2, fw, fh, 0, 0, inst, 0);
++        t.wnd = CreateWindowExW(0x10, name.as_ptr(), name.as_ptr(), if into() != 0 { 0x4600_0000 } else { STYLE }, (a.l + a.r - fw) / 2, (a.t + a.b - fh) / 2, fw, fh, into(), 0, inst, 0);
++        one::mark(t.wnd);
+         ime(false);
+         let f = far("dwmapi.dll", c"DwmSetWindowAttribute");
+         if f != 0 { let f: unsafe extern "system" fn(H, u32, *const i32, u32) -> i32 = std::mem::transmute(f); f(t.wnd, 20, &1, 4); f(t.wnd, 3, &1, 4); }
+@@ -126,6 +144,7 @@ unsafe fn monitor_of(w: H, all: bool) -> Rect { let mut i = [0i32; 10]; i[0] = 4
+ /// Give the window the shape of the device, around the middle of `r` and as far as there is room on the monitor.
+ unsafe fn shape(r: Rect) {
+     let t = s();
++    if into() != 0 { spread(); layout(); return; }
+     let a = monitor_of(t.wnd, false);
+     let (w, h) = (t.dev.0 as f32, t.dev.1 as f32);
+     let edge = frame(0, 0);
+@@ -155,7 +174,7 @@ unsafe fn follow() {
+ /// The whole monitor for the picture, or a window again. The device stays as it is.
+ unsafe fn fill(on: bool) {
+     let t = s();
+-    if t.big == on { return; }
++    if t.big == on || into() != 0 { return; }
+     if on {
+         GetWindowRect(t.wnd, &mut t.back);
+         (t.big, t.up) = (true, false);
+@@ -226,6 +245,7 @@ fn layout() {
+     unsafe { GetClientRect(t.wnd, &mut r); }
+     t.client = (r.r, r.b);
+     t.at = inside((t.client.0, t.client.1 - if t.big { 0 } else { t.bar }), t.dev);
++    if into() != 0 { unsafe { SetPropW(t.wnd, wide("TinydroidSize").as_ptr(), (t.dev.0 << 16 | t.dev.1) as isize); } }
+ }
+ /// Where a device of this size is seen in so much room
+ fn inside((cw, ch): (i32, i32), (w, h): (i32, i32)) -> Rect {
+@@ -358,7 +378,7 @@ unsafe fn choose() {
+ }
+ /// Which of the three was chosen for games: 0 as the app is, 1 always, 2 never
+ pub fn chosen(n: u8) { s().how = n; }
+-unsafe fn toggle() { let on = !s().big; fill(on); s().asks.push(Ask::Full(on)); }
++unsafe fn toggle() { if into() != 0 { return; } let on = !s().big; fill(on); s().asks.push(Ask::Full(on)); }
+ /// What the device runs with now
+ pub fn fps(n: u32) { let t = s(); if t.fps != n { t.fps = n; if t.shown { bar_changed(); } } }
+ /// Something has happened on another thread.
+@@ -473,7 +493,8 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
+             // who taps somewhere else is done with the word
+             settle(true);
+             let i = button(at.0, at.1);
+-            SetCapture(w);
++            // devices in one window share the mouse: one that is only told of a finger must not take it from the one that it is over (0x215 there ends the finger)
++            if into() == 0 || beneath() == w { SetCapture(w); }
+             if i >= 0 { t.press = i; return 0; }
+             t.down = true;
+             let p = point(at.0, at.1);
+@@ -510,6 +531,7 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
+         // a mouse that rests is in the way of a film or a game
+         0x20 => { if t.gone && b as u16 == 1 { SetCursor(0); return 1; } }
+         0x08 => { release(); return 0; }
++        TOLD if into() != 0 => { if a == 0 { t.asks.push(Ask::Net); } else { key(a as i32); } return 0; }
+         0x205 | 0x20c => { key(4); return if m == 0x20c { 1 } else { 0 }; }
+         // the wheel is a finger that drags (Wm.wheel); a touchpad sends the same in small steps, and to the side as well
+         0x20a | 0x20e => {
+@@ -671,6 +693,17 @@ fn reveal() {
+     unsafe {
+         let o = std::mem::take(&mut t.old);
+         let mut r = Rect::default();
++        if into() != 0 {
++            // the keys go on to this one if the one before had them
++            let keys = o != 0 && GetFocus() == o;
++            spread();
++            layout();
++            SetWindowPos(t.wnd, 0, 0, 0, 0, 0, 0x53);
++            if keys { SetFocus(t.wnd); }
++            messages();
++            if o != 0 && IsWindow(o) != 0 { PostMessageW(o, GONE, 0, 0); }
++            return;
++        }
+         if o == 0 || IsWindow(o) == 0 {
+             let p = t.place;
+             if p.r - p.l > 100 && p.b - p.t > 100 {
+diff --git a/java/androidx/window/extensions/WindowExtensions.java b/java/androidx/window/extensions/WindowExtensions.java
+new file mode 100644
+index 0000000..19d55f3
+--- /dev/null
++++ b/java/androidx/window/extensions/WindowExtensions.java
+@@ -0,0 +1,10 @@
++package androidx.window.extensions;
++
++import androidx.window.extensions.embedding.ActivityEmbeddingComponent;
++import androidx.window.extensions.layout.WindowLayoutComponent;
++
++public interface WindowExtensions {
++    default int getVendorApiLevel() { return 1; }
++    WindowLayoutComponent getWindowLayoutComponent();
++    ActivityEmbeddingComponent getActivityEmbeddingComponent();
++}
+diff --git a/java/androidx/window/extensions/WindowExtensionsProvider.java b/java/androidx/window/extensions/WindowExtensionsProvider.java
+new file mode 100644
+index 0000000..fb9be66
+--- /dev/null
++++ b/java/androidx/window/extensions/WindowExtensionsProvider.java
+@@ -0,0 +1,15 @@
++package androidx.window.extensions;
++
++import androidx.window.extensions.embedding.ActivityEmbeddingComponent;
++import androidx.window.extensions.layout.WindowLayoutComponent;
++import tinydroid.Fold;
++
++/** What the maker of a phone that folds adds for Jetpack WindowManager, in its first version. */
++public class WindowExtensionsProvider {
++    private static final WindowExtensions ONE = new WindowExtensions() {
++        public WindowLayoutComponent getWindowLayoutComponent() { return Fold.LAYOUT; }
++        public ActivityEmbeddingComponent getActivityEmbeddingComponent() { return null; }
++    };
++    /** The library expects this exception where there is nothing of the kind. */
++    public static WindowExtensions getWindowExtensions() { if (!Fold.able()) throw new UnsupportedOperationException(); return ONE; }
++}
+diff --git a/java/androidx/window/extensions/embedding/ActivityEmbeddingComponent.java b/java/androidx/window/extensions/embedding/ActivityEmbeddingComponent.java
+new file mode 100644
+index 0000000..67f0fcd
+--- /dev/null
++++ b/java/androidx/window/extensions/embedding/ActivityEmbeddingComponent.java
+@@ -0,0 +1,4 @@
++package androidx.window.extensions.embedding;
++
++/** Not there: two activities beside each other */
++public interface ActivityEmbeddingComponent { }
+diff --git a/java/androidx/window/extensions/layout/DisplayFeature.java b/java/androidx/window/extensions/layout/DisplayFeature.java
+new file mode 100644
+index 0000000..094f6e1
+--- /dev/null
++++ b/java/androidx/window/extensions/layout/DisplayFeature.java
+@@ -0,0 +1,5 @@
++package androidx.window.extensions.layout;
++
++import android.graphics.Rect;
++
++public interface DisplayFeature { Rect getBounds(); }
+diff --git a/java/androidx/window/extensions/layout/FoldingFeature.java b/java/androidx/window/extensions/layout/FoldingFeature.java
+new file mode 100644
+index 0000000..805a7ca
+--- /dev/null
++++ b/java/androidx/window/extensions/layout/FoldingFeature.java
+@@ -0,0 +1,13 @@
++package androidx.window.extensions.layout;
++
++import android.graphics.Rect;
++
++public class FoldingFeature implements DisplayFeature {
++    public static final int TYPE_FOLD = 1, TYPE_HINGE = 2, STATE_FLAT = 1, STATE_HALF_OPENED = 2;
++    private final Rect bounds;
++    private final int type, state;
++    public FoldingFeature(Rect bounds, int type, int state) { this.bounds = new Rect(bounds); this.type = type; this.state = state; }
++    @Override public Rect getBounds() { return new Rect(bounds); }
++    public int getType() { return type; }
++    public int getState() { return state; }
++}
+diff --git a/java/androidx/window/extensions/layout/WindowLayoutComponent.java b/java/androidx/window/extensions/layout/WindowLayoutComponent.java
+new file mode 100644
+index 0000000..ad34482
+--- /dev/null
++++ b/java/androidx/window/extensions/layout/WindowLayoutComponent.java
+@@ -0,0 +1,9 @@
++package androidx.window.extensions.layout;
++
++import android.app.Activity;
++import java.util.function.Consumer;
++
++public interface WindowLayoutComponent {
++    void addWindowLayoutInfoListener(Activity activity, Consumer<WindowLayoutInfo> consumer);
++    void removeWindowLayoutInfoListener(Consumer<WindowLayoutInfo> consumer);
++}
+diff --git a/java/androidx/window/extensions/layout/WindowLayoutInfo.java b/java/androidx/window/extensions/layout/WindowLayoutInfo.java
+new file mode 100644
+index 0000000..64acd81
+--- /dev/null
++++ b/java/androidx/window/extensions/layout/WindowLayoutInfo.java
+@@ -0,0 +1,9 @@
++package androidx.window.extensions.layout;
++
++import java.util.List;
++
++public class WindowLayoutInfo {
++    private final List<DisplayFeature> features;
++    public WindowLayoutInfo(List<DisplayFeature> l) { features = l; }
++    public List<DisplayFeature> getDisplayFeatures() { return features; }
++}
+diff --git a/java/tinydroid/Adb.java b/java/tinydroid/Adb.java
+index f4d241c..bcf0f4b 100644
+--- a/java/tinydroid/Adb.java
++++ b/java/tinydroid/Adb.java
+@@ -427,7 +427,7 @@ final class Adb {
+                 }
+                 return 0;
+             }
+-            case "features": for (String s : Pm.FEATURES) o.append("feature:").append(s).append('\n'); return 0;
++            case "features": for (String s : Pm.FEATURES) o.append("feature:").append(s).append('\n'); if (Fold.able()) o.append("feature:android.hardware.sensor.hinge_angle\n"); return 0;
+             case "users": o.append("Users:\n\tUserInfo{0:Owner:c13} running\n"); return 0;
+             case "libraries": o.append("library:android.test.base\nlibrary:android.test.mock\nlibrary:android.test.runner\nlibrary:org.apache.http.legacy\n"); return 0;
+             case "instrumentation": for (Apps.App a : known()) try { for (PackageParser.Instrumentation x : new PackageParser().parsePackage(new File(a.file), 0).instrumentation) if (filter.isEmpty() || filter.equals(x.info.targetPackage)) o.append("instrumentation:").append(a.pkg).append('/').append(x.info.name).append(" (target=").append(x.info.targetPackage).append(")\n"); } catch (Exception e) { } return 0;
+diff --git a/java/tinydroid/Atm.java b/java/tinydroid/Atm.java
+index 6bca34a..aaf3cc7 100644
+--- a/java/tinydroid/Atm.java
++++ b/java/tinydroid/Atm.java
+@@ -99,8 +99,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
+         a.cfg = n;
+         // it was turned while this one was away, and back
+         if (o != null && o.diff(n) == 0) return false;
+-        // other sizes alone are no reason: a phone would look whether the app has something for just those
+-        int d = o == null ? 0 : o.diff(n) & ~(ActivityInfo.CONFIG_WINDOW_CONFIGURATION | ActivityInfo.CONFIG_SCREEN_SIZE | ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE);
++        // other sizes alone are no reason: a phone would look whether the app has something for just those. For one that was folded it mostly has (sw600dp)
++        int d = o == null ? 0 : o.diff(n) & ~(ActivityInfo.CONFIG_WINDOW_CONFIGURATION | (o.smallestScreenWidthDp == n.smallestScreenWidthDp ? ActivityInfo.CONFIG_SCREEN_SIZE | ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE : 0));
+         if ((d & ~a.info.getRealConfigChanged()) == 0) { x.addCallback(ActivityConfigurationChangeItem.obtain(new Configuration(n))); return false; }
+         x.addCallback(ActivityRelaunchItem.obtain(a.results, null, d, new android.util.MergedConfiguration(n, n), false));
+         a.results = null;
+@@ -125,6 +125,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
+             if (i > 0 && !clear(a)) break;
+         }
+     }
++    /** The screen has other sizes (Fold). */
++    void folded() { Boot.turned(); Misc.Display.changed(); follow(true); Wm.get().turned(null); }
+     /** What the activity with these windows knows about the device */
+     Configuration config(IBinder t) { Act a = of(t); return a == null || a.cfg == null ? Boot.config() : a.cfg; }
+ 
+diff --git a/java/tinydroid/Fold.java b/java/tinydroid/Fold.java
+new file mode 100644
+index 0000000..b80e0d1
+--- /dev/null
++++ b/java/tinydroid/Fold.java
+@@ -0,0 +1,88 @@
++package tinydroid;
++
++import android.app.Activity;
++import android.graphics.Rect;
++import android.hardware.Sensor;
++import android.os.*;
++import androidx.window.extensions.layout.*;
++import java.lang.ref.WeakReference;
++import java.lang.reflect.*;
++import java.util.*;
++import java.util.function.Consumer;
++
++/** A phone that folds: how far it is open, and who wants to know. Only if the host says how big its cover is (--fold). */
++public final class Fold {
++    /** Width and height of the cover, then of the open screen; null: this device has no hinge */
++    private static final int[] SIZES = sizes();
++    private static int[] sizes() {
++        String s = SystemProperties.get("tinydroid.fold", "");
++        return s.isEmpty() ? null : Arrays.stream(s.split("x")).mapToInt(Integer::parseInt).toArray();
++    }
++    private static int angle = Prefs.fold();
++    public static boolean able() { return SIZES != null; }
++    /** Below this only the cover can be seen (host/src/main.rs, `folded`, knows it, too), and from FLAT on it lies flat. */
++    private static final int SHUT = 45, FLAT = 150;
++
++    /** From the console: how far it is open, 0 to 180 */
++    static void to(String s) {
++        int was = angle, n = Integer.parseInt(s);
++        if (!able() || n == was) return;
++        angle = n;
++        Prefs.fold(n);
++        if (n < SHUT != was < SHUT) { int i = n < SHUT ? 0 : 2; Sys.fold(SIZES[i], SIZES[i + 1]); Atm.get().folded(); }
++        else if (n < FLAT != was < FLAT) told();
++        synchronized (QUEUES) { for (Queue q : QUEUES.values()) if (q.on) q.say(); }
++    }
++
++    // ---- the sensor, as SystemSensorManager asks for it ----
++    private static final int HANDLE = 1;
++    private static final class Queue {
++        final WeakReference<?> to; final MessageQueue in; volatile boolean on;
++        Queue(WeakReference<?> t, MessageQueue m) { to = t; in = m; }
++        /** The listener hears it on the thread that it has chosen. */
++        void say() {
++            float[] v = { angle };
++            long at = SystemClock.elapsedRealtimeNanos();
++            Message m = Message.obtain(new Handler(Boot.looper), () -> {
++                Object q = to.get();
++                if (q == null || !on) return;
++                try { DISPATCH.invoke(q, HANDLE, v, 3, at); } catch (InvocationTargetException e) { throw new RuntimeException(e.getCause()); } catch (IllegalAccessException e) { throw new RuntimeException(e); }
++            });
++            try { ENQUEUE.invoke(in, m, SystemClock.uptimeMillis()); } catch (ReflectiveOperationException e) { throw new RuntimeException(e); }
++        }
++    }
++    private static final Method DISPATCH = method("android.hardware.SystemSensorManager$BaseEventQueue", "dispatchSensorEvent", int.class, float[].class, int.class, long.class), ENQUEUE = method("android.os.MessageQueue", "enqueueMessage", Message.class, long.class);
++    private static Method method(String c, String n, Class<?>... a) { try { Method m = Class.forName(c).getDeclaredMethod(n, a); m.setAccessible(true); return m; } catch (ReflectiveOperationException e) { throw new RuntimeException(e); } }
++    private static final TreeMap<Integer, Queue> QUEUES = new TreeMap<>();
++    private static int last;
++
++    static boolean sensor(Sensor s, int index) throws ReflectiveOperationException {
++        if (!able() || index != 0) return false;
++        // (flags: it speaks when it moves, and wakes the device)
++        Object[] v = { "mName", "Hinge angle", "mVendor", "Tinydroid", "mVersion", 1, "mHandle", HANDLE, "mType", Sensor.TYPE_HINGE_ANGLE, "mStringType", Sensor.STRING_TYPE_HINGE_ANGLE, "mMaxRange", 360f, "mResolution", 1f, "mRequiredPermission", "", "mFlags", 3 };
++        for (int i = 0; i < v.length; i += 2) { Field f = Sensor.class.getDeclaredField((String) v[i]); f.setAccessible(true); f.set(s, v[i + 1]); }
++        return true;
++    }
++    static long queue(WeakReference<?> to, MessageQueue in) { synchronized (QUEUES) { QUEUES.put(++last, new Queue(to, in)); return last; } }
++    static int listen(int queue, int handle, boolean on) {
++        synchronized (QUEUES) { Queue q = QUEUES.get(queue); if (q == null || handle != HANDLE) return -1; q.on = on; if (on) q.say(); return 0; }
++    }
++    static void end(int queue) { synchronized (QUEUES) { Queue q = QUEUES.remove(queue); if (q != null) q.on = false; } }
++
++    // ---- Jetpack WindowManager ----
++    private static final ArrayList<Consumer<WindowLayoutInfo>> EARS = new ArrayList<>();
++    public static final WindowLayoutComponent LAYOUT = new WindowLayoutComponent() {
++        public void addWindowLayoutInfoListener(Activity a, Consumer<WindowLayoutInfo> c) { synchronized (EARS) { EARS.add(c); } say(c); }
++        public void removeWindowLayoutInfoListener(Consumer<WindowLayoutInfo> c) { synchronized (EARS) { EARS.remove(c); } }
++    };
++    private static void say(Consumer<WindowLayoutInfo> c) { new Handler(Boot.looper).post(() -> { synchronized (EARS) { if (!EARS.contains(c)) return; } c.accept(info()); }); }
++    /** The screen has another shape or the hinge another posture: activities hear it after what they were sent just now. */
++    static void told() { synchronized (EARS) { for (Consumer<WindowLayoutInfo> c : EARS) say(c); } }
++    /** The hinge is a line through the middle: upright as the device was made, lying if it was turned. The cover has none. */
++    private static WindowLayoutInfo info() {
++        if (angle < SHUT) return new WindowLayoutInfo(Collections.emptyList());
++        int[] d = Sys.display();
++        Rect r = (d[4] & 1) == 0 ? new Rect(d[0] / 2, 0, d[0] / 2, d[1]) : new Rect(0, d[1] / 2, d[0], d[1] / 2);
++        return new WindowLayoutInfo(Collections.singletonList(new FoldingFeature(r, FoldingFeature.TYPE_FOLD, angle < FLAT ? FoldingFeature.STATE_HALF_OPENED : FoldingFeature.STATE_FLAT)));
++    }
++}
+diff --git a/java/tinydroid/Pm.java b/java/tinydroid/Pm.java
+index 176037a..13b8a86 100644
+--- a/java/tinydroid/Pm.java
++++ b/java/tinydroid/Pm.java
+@@ -250,12 +250,13 @@ public abstract class Pm extends IPackageManager.Stub {
+     /** With a SIM card this is a phone, without one a tablet: apps that want a number ask for it. */
+     private static final String[] PHONE = { "android.hardware.telephony", "android.hardware.telephony.gsm" };
+     private static boolean phone() { return "READY".equals(android.os.SystemProperties.get("gsm.sim.state")); }
+-    public boolean hasSystemFeature(String f, int v) { for (String s : FEATURES) if (s.equals(f)) return true; return (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_WEBVIEW) && WebEngine.able(); }
++    public boolean hasSystemFeature(String f, int v) { for (String s : FEATURES) if (s.equals(f)) return true; return (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_SENSOR_HINGE_ANGLE) && Fold.able() || f.equals(PackageManager.FEATURE_WEBVIEW) && WebEngine.able(); }
+     public ParceledListSlice getSystemAvailableFeatures() {
+         ArrayList<FeatureInfo> l = new ArrayList<>();
+         ArrayList<String> n = new ArrayList<>(Arrays.asList(FEATURES));
+         if (phone()) Collections.addAll(n, PHONE);
+         if (WebEngine.able()) n.add(PackageManager.FEATURE_WEBVIEW);
++        if (Fold.able()) n.add(PackageManager.FEATURE_SENSOR_HINGE_ANGLE);
+         for (String s : n) { FeatureInfo f = new FeatureInfo(); f.name = s; l.add(f); }
+         FeatureInfo gl = new FeatureInfo(); gl.reqGlEsVersion = 0x30000; l.add(gl);
+         return new ParceledListSlice<>(l);
+diff --git a/java/tinydroid/Prefs.java b/java/tinydroid/Prefs.java
+index 3218f44..276ace7 100644
+--- a/java/tinydroid/Prefs.java
++++ b/java/tinydroid/Prefs.java
+@@ -164,6 +164,10 @@ public final class Prefs {
+         Sys.host("game " + (on ? 1 : 0));
+     }
+ 
++    /** How far a phone that folds is open, in degrees. The host reads it when the next app starts. */
++    static int fold() { try { return Integer.parseInt(get("fold", "180")); } catch (NumberFormatException e) { return 180; } }
++    static void fold(int deg) { put("fold", deg == 180 ? null : "" + deg); }
++
+     /** The app is known: what was chosen for it, and what it needs. */
+     static void begin() {
+         String s = android.os.SystemProperties.get("tinydroid.rotate", "");
+diff --git a/java/tinydroid/Sys.java b/java/tinydroid/Sys.java
+index 75c3a39..8f3099e 100644
+--- a/java/tinydroid/Sys.java
++++ b/java/tinydroid/Sys.java
+@@ -24,6 +24,8 @@ public final class Sys {
+     static native boolean made(java.io.FileDescriptor f);
+     /** Hold the device another way. Width and height are others from now on. */
+     static native void turn(int quarters);
++    /** The screen has another width and height from now on, the way it was made */
++    static native void fold(int w, int h);
+     /** Mode for games: smooth, and no limit for memory. */
+     static native void game(boolean on);
+     /** A number for something that is always the same on this device and on no other: 64 hex digits */
+diff --git a/java/tinydroid/Wm.java b/java/tinydroid/Wm.java
+index 752cad2..ea077a2 100644
+--- a/java/tinydroid/Wm.java
++++ b/java/tinydroid/Wm.java
+@@ -277,6 +277,7 @@ public abstract class Wm extends IWindowManager.Stub {
+             // the picture comes when they have drawn themselves (finishDrawing)
+             moved(w, w.shown() && t != null, c);
+         }
++        if (t != null) Fold.told(); // (it has heard of the new sizes)
+     }
+     /** The place that a window lies on has another size now. */
+     void moved(Win w, boolean draws, android.content.res.Configuration c) {
