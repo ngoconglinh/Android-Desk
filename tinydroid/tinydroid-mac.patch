@@ -702,6 +702,28 @@ index b8618fd..eac8963 100644
 +        if h >= 0 && p.last().is_some_and(|x| x.revents != 0) { let mut v = [0u8; 64]; while libc::read(h, v.as_mut_ptr() as *mut _, 64) > 0 {} }
      });
  }
+diff --git a/host/src/one.rs b/host/src/one.rs
+index 5fc8f32..685f901 100644
+--- a/host/src/one.rs
++++ b/host/src/one.rs
+@@ -18,6 +18,8 @@ fn within(most: Duration) -> Claim { let t = Instant::now(); loop { match os::on
+ pub fn claim(o: &mut Opt, turn: bool) {
+     #[cfg(windows)]
+     if let Err(e) = os::one::of(&o.data) { let e = format!("{}: {e}", o.data); eprintln!("{e}"); if o.window { os::window::say(&[&e]); } std::process::exit(1); }
++    #[cfg(target_os = "macos")]
++    if let Err(e) = os::one::of(&o.data) { eprintln!("{}: {e}", o.data); std::process::exit(1); }
+     // a program of an app needs none: it is a part of the device that has started it, and of nobody else's
+     if o.program { if !os::one::child() { eprintln!("--program: no app has started this"); std::process::exit(TAKEN); } return; }
+     // one that was ended a moment ago may still be on its way out; and on Windows whoever follows another process may be here before that has said so
+@@ -46,7 +48,7 @@ pub fn claim(o: &mut Opt, turn: bool) {
+     // in English where it goes to a terminal or a log
+     let why = |tr: fn(&'static str) -> &'static str| match &c {
+         Claim::Unknown(e) => lang::fill(tr("Tinydroid can't make sure that it is the only one on this computer: {0}"), &[e]),
+-        _ => tr(if cfg!(windows) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
++        _ => tr(if cfg!(any(windows, target_os = "macos")) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
+     };
+     // (Windows does not say it. And only a process that does not have it may ask)
+     #[cfg(unix)]
 diff --git a/host/src/unix/page_mac.rs b/host/src/unix/page_mac.rs
 new file mode 100644
 index 0000000..40e56fc
@@ -821,10 +843,10 @@ index 0000000..40e56fc
 +}
 diff --git a/host/src/unix/one_mac.rs b/host/src/unix/one_mac.rs
 new file mode 100644
-index 0000000..15c5099
+index 0000000..566d32d
 --- /dev/null
 +++ b/host/src/unix/one_mac.rs
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,41 @@
 +//! The claim of the device on macOS: a lock on a file that the system lets go of when the process ends. `again` keeps the open file and says so in the environment.
 +use crate::one::Claim;
 +use std::sync::atomic::*;
@@ -832,6 +854,16 @@ index 0000000..15c5099
 +static HELD: AtomicI32 = AtomicI32::new(-1);
 +const ENV: &str = "TINYDROID_LOCKFD";
 +fn try_lock(fd: i32) -> bool { unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0 } }
++static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++/// One device for each data folder, as on Windows: the lock file is named after the folder.
++pub fn of(data: &str) -> std::io::Result<()> {
++    use std::hash::{Hash, Hasher};
++    std::fs::create_dir_all(data)?;
++    let mut h = std::collections::hash_map::DefaultHasher::new();
++    std::fs::canonicalize(data)?.hash(&mut h);
++    let _ = PATH.set(format!("/tmp/tinydroid-{}-{:016x}.lock\0", unsafe { libc::getuid() }, h.finish()));
++    Ok(())
++}
 +pub fn claim() -> Claim {
 +    let held = HELD.load(Ordering::Relaxed);
 +    if held >= 0 { return if try_lock(held) { Claim::New } else { Claim::Taken }; }
@@ -839,7 +871,7 @@ index 0000000..15c5099
 +    if let Some(fd) = std::env::var(ENV).ok().and_then(|v| v.parse::<i32>().ok()) {
 +        if unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0 && try_lock(fd) { HELD.store(fd, Ordering::Relaxed); return Claim::Heir; }
 +    }
-+    let p = format!("/tmp/tinydroid-{}.lock\0", unsafe { libc::getuid() });
++    let p = PATH.get().cloned().unwrap_or_else(|| format!("/tmp/tinydroid-{}.lock\0", unsafe { libc::getuid() }));
 +    let fd = unsafe { libc::open(p.as_ptr() as *const _, libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o600) };
 +    if fd < 0 { return Claim::Unknown(format!("{}: {}", &p[..p.len() - 1], std::io::Error::last_os_error())); }
 +    if try_lock(fd) { HELD.store(fd, Ordering::Relaxed); return Claim::New; }
