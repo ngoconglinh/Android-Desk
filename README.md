@@ -80,6 +80,18 @@ Chạy `droiddesk` không tham số để xem đủ lệnh. Nhân bản, sửa, 
 
 Với Claude Code: `claude mcp add -s user droiddesk -- <đường dẫn>\droiddesk.exe mcp`
 
+Trên macOS: `droiddesk` nằm trong `~/Library/Application Support/DroidDesk` (Studio bung ra lần chạy đầu), và Studio phải đang mở.
+
+```json
+{"mcpServers": {"droiddesk": {"command": "/Users/<tên>/Library/Application Support/DroidDesk/droiddesk", "args": ["mcp"]}}}
+```
+
+```
+claude mcp add -s user droiddesk -- "$HOME/Library/Application Support/DroidDesk/droiddesk" mcp
+```
+
+`"$HOME/Library/Application Support/DroidDesk/droiddesk" setup` thêm thư mục đó vào PATH (`~/.zprofile`) và cài skill cho Claude Code, Codex.
+
 ## Quyền
 
 App xin quyền thì hiện hộp thoại như Android 11 ("While using the app", "Only this time", "Don't allow"). Giữ icon app rồi chọn App info để xem, thu hồi từng quyền và bật quyền đặc biệt: hiện trên app khác, sửa cài đặt hệ thống, cài app lạ, quyền truy cập sử dụng, mọi tệp. Từ dòng lệnh:
