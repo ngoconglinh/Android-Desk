@@ -217,8 +217,11 @@ impl Studio {
         // Cửa sổ của máy là cửa sổ con của Windows, luôn nằm trên những gì egui vẽ
         let k = ctx.pixels_per_point();
         let menu = self.conf.hide && egui::Popup::is_any_open(&ctx); // danh sách chọn máy xổ xuống đúng chỗ màn hình
-        let at = screen.filter(|_| self.ask.is_none() && !menu && self.seen(self.chosen).wnd != 0).map(|r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|x| (x * k).round() as i32));
-        for (n, s) in self.slots.lock().unwrap().iter_mut() { s.place(at.filter(|_| *n == self.chosen)); }
+        let wall = self.page == Page::Wall && !self.conf.hide;
+        for (n, s) in self.slots.lock().unwrap().iter_mut() {
+            let r = if wall { self.wall_at.get(n).copied() } else { screen.filter(|_| *n == self.chosen) };
+            s.place(r.filter(|_| self.ask.is_none() && !menu && self.seen(*n).wnd != 0).map(|r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|x| (x * k).round() as i32)));
+        }
         if !full && cfg!(windows) { self.edges(ui, all); }
     }
     /// Cửa sổ không có khung của Windows, nên mép của nó do ở đây lo
@@ -285,19 +288,27 @@ impl Studio {
     fn wall(&mut self, ui: &mut Ui) {
         let on = self.running();
         self.wall.retain(|n, _| on.contains(n));
+        self.wall_at.clear();
         ui.horizontal(|ui| {
             ui.label(bold("Tường máy", 20.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| chip(ui, &format!("{} máy đang chạy", on.len()), true));
         });
         ui.add_space(8.0);
         if on.is_empty() { ui.label(soft("Chưa có máy nào đang chạy. Khởi chạy máy ở mục Máy ảo.")); return; }
-        for &n in &on { self.grab_wall(n); }
-        self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        #[cfg(not(windows))]
+        {
+            for &n in &on { self.grab_wall(n); }
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         let area = ui.available_rect_before_wrap();
         // tỉ lệ theo hình thật (máy có thể đang xoay ngang), chưa có hình thì theo cấu hình
-        let dims: Vec<(f32, f32)> = on.iter().map(|n| match self.wall.get(n) {
-            Some((Some(t), _)) => (t.size()[0] as f32, t.size()[1] as f32),
-            _ => self.conf.devices.get(n).map_or((9.0, 16.0), |d| (d.w as f32, d.h as f32)),
+        let dims: Vec<(f32, f32)> = on.iter().map(|n| {
+            let s = self.seen(*n);
+            match self.wall.get(n) {
+                Some((Some(_), _, px)) => (px[0] as f32, px[1] as f32),
+                _ if s.w > 0 && s.h > 0 => (s.w as f32, s.h as f32),
+                _ => self.conf.devices.get(n).map_or((9.0, 16.0), |d| (d.w as f32, d.h as f32)),
+            }
         }).collect();
         let (gap, label, k) = (16.0, 42.0, on.len());
         // ô đều nhau, mỗi máy vừa khít ô của nó; chọn số cột cho tổng diện tích màn hình lớn nhất
@@ -315,16 +326,21 @@ impl Studio {
             let (w, h) = (dims[i].0 * scale, dims[i].1 * scale);
             let cell = Rect::from_min_size(origin + vec2((i % cols) as f32 * (mw + gap), (i / cols) as f32 * (mh + label + gap)), vec2(mw, mh + label));
             let scr = Rect::from_center_size(pos2(cell.center().x, cell.top() + mh / 2.0), vec2(w, h));
-            let resp = ui.interact(cell, egui::Id::new(("wall", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            // bấm vào tên để mở máy ở mục Máy ảo; bấm vào màn hình là điều khiển máy
+            let name = ui.interact(Rect::from_min_max(pos2(cell.left(), cell.bottom() - label), cell.right_bottom()), egui::Id::new(("wall", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let live = ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| scr.contains(q));
             let p = ui.painter();
-            p.rect_filled(scr.expand(5.0), 14, if resp.hovered() { green() } else { Color32::from_rgb(0x16, 0x1b, 0x17) });
+            p.rect_filled(scr.expand(5.0), 14, if live || name.hovered() { green() } else { Color32::from_rgb(0x16, 0x1b, 0x17) });
+            self.wall_at.insert(n, scr);
+            #[cfg(not(windows))]
             match self.wall.get(&n) {
-                Some((Some(t), _)) => { p.image(t.id(), scr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+                Some((Some(t), _, px)) => { p.image(t.id(), scr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); let px = (px[0] as f32, px[1] as f32); self.touch(ui, n, scr, px); }
                 _ => { p.rect_filled(scr, 8, Color32::from_rgb(0x22, 0x28, 0x23)); p.text(scr.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), Color32::GRAY); }
             }
+            let p = ui.painter();
             p.text(pos2(cell.center().x, cell.bottom() - label + 10.0), Align2::CENTER_TOP, self.name(n), FontId::proportional(14.0), ink());
             p.text(pos2(cell.center().x, cell.bottom() - label + 30.0), Align2::CENTER_TOP, format!("{} · {}", sys::serial(n), self.conf.devices.get(&n).map_or(String::new(), |d| format!("{}×{}", d.w, d.h))), FontId::monospace(11.0), sub());
-            if resp.clicked() { self.chosen = n; self.page = Page::Devices; }
+            if name.clicked() { self.chosen = n; self.page = Page::Devices; }
         }
     }
     fn devices(&mut self, ui: &mut Ui) {
@@ -557,17 +573,16 @@ impl Studio {
             Some((m, t)) if *m == n => { ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
             _ => { ui.painter().text(r.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), sub()); }
         }
-        self.touch(ui, n, r);
+        if let Some((_, t)) = self.view.as_ref().filter(|(m, _)| *m == n) { let px = (t.size()[0] as f32, t.size()[1] as f32); self.touch(ui, n, r, px); }
     }
     /// macOS: chuột, cuộn và bàn phím trên hình máy đi thẳng vào máy, như cửa sổ máy của Windows
     #[cfg(not(windows))]
-    fn touch(&mut self, ui: &mut Ui, n: u32, r: Rect) {
-        let (tw, th) = match &self.view { Some((m, t)) if *m == n => (t.size()[0] as f32, t.size()[1] as f32), _ => return };
+    fn touch(&mut self, ui: &mut Ui, n: u32, r: Rect, (tw, th): (f32, f32)) {
         let resp = ui.interact(r, egui::Id::new(("pad", n)), Sense::click_and_drag());
         if resp.has_focus() { ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })); }
         if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         let at = |p: Pos2| format!("{} {}", ((p.x - r.left()) / r.width() * tw).clamp(0.0, tw - 1.0).round(), ((p.y - r.top()) / r.height() * th).clamp(0.0, th - 1.0).round());
-        let (mut out, mut down, focus) = (Vec::<String>::new(), self.pressed, resp.has_focus());
+        let (mut out, mut down, focus) = (Vec::<String>::new(), self.pressed == Some(n), resp.has_focus());
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| r.contains(*p));
         ui.input(|i| for e in &i.events { match e {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if r.contains(*pos) && resp.hovered() => { down = true; out.push(format!("t 0 {}", at(*pos))); }
@@ -587,7 +602,7 @@ impl Studio {
             }
             _ => {}
         } });
-        self.pressed = down;
+        if down { self.pressed = Some(n); } else if self.pressed == Some(n) { self.pressed = None; }
         if resp.is_pointer_button_down_on() { resp.request_focus(); }
         if out.is_empty() { return; }
         if self.pad.as_ref().is_none_or(|(m, _)| *m != n) { self.pad = sys::pad(sys::web(n)).ok().map(|s| (n, s)); }

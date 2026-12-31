@@ -88,7 +88,8 @@ struct Studio {
     /// bản mới trên GitHub (tên bản, địa chỉ tải) và đang tải bản đó
     news: Option<(String, String)>, updating: bool,
     /// Tường máy: hình màn hình mới nhất của từng máy đang chạy (lấy qua adb) và máy nào đang có lệnh lấy chưa xong
-    wall: BTreeMap<u32, (Option<egui::TextureHandle>, Instant)>, walling: BTreeSet<u32>,
+    /// (hình, lúc lấy, cỡ thật của màn hình); trên Windows tường dùng thẳng cửa sổ của máy nên chỉ cần chỗ đặt cửa sổ
+    wall: BTreeMap<u32, (Option<egui::TextureHandle>, Instant, [usize; 2])>, walling: BTreeSet<u32>, wall_at: BTreeMap<u32, egui::Rect>,
     /// macOS: hình màn hình lấy qua adb (máy nào), và đang có lệnh lấy chưa xong
     #[cfg(not(windows))]
     view: Option<(u32, egui::TextureHandle)>,
@@ -96,7 +97,7 @@ struct Studio {
     #[cfg(not(windows))]
     pad: Option<(u32, std::net::TcpStream)>,
     #[cfg(not(windows))]
-    pressed: bool,
+    pressed: Option<u32>,
     #[cfg(not(windows))]
     grabbing: bool,
 }
@@ -124,8 +125,8 @@ impl Studio {
         let mut s = Studio {
             chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
             log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
-            wall: BTreeMap::new(), walling: BTreeSet::new(), page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
-            #[cfg(not(windows))] view: None, #[cfg(not(windows))] pad: None, #[cfg(not(windows))] pressed: false, #[cfg(not(windows))] grabbing: false,
+            wall: BTreeMap::new(), walling: BTreeSet::new(), wall_at: BTreeMap::new(), page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
+            #[cfg(not(windows))] view: None, #[cfg(not(windows))] pad: None, #[cfg(not(windows))] pressed: None, #[cfg(not(windows))] grabbing: false,
         };
         s.weigh(s.conf.devices.keys().copied().collect());
         // lần trước bảng đóng khi đang nhân bản. Máy đã có trong danh sách thì chép xong rồi, chỉ còn sót dấu
@@ -323,23 +324,25 @@ impl Studio {
         });
     }
     /// Tường máy: lấy hình của máy n, tối đa hai lần một giây, thu nhỏ cho nhẹ
+    #[cfg(not(windows))]
     fn grab_wall(&mut self, n: u32) {
-        if self.walling.contains(&n) || self.wall.get(&n).is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(500)) { return; }
+        if self.walling.contains(&n) || self.wall.get(&n).is_some_and(|(_, t, _)| t.elapsed() < Duration::from_millis(500)) { return; }
         self.walling.insert(n);
-        self.bg(move || -> Result<egui::ColorImage, String> {
+        self.bg(move || -> Result<(egui::ColorImage, [usize; 2]), String> {
             let p = sys::shell(n, "screencap -p", 5).map_err(|e| e.to_string())?;
             let mut i = image::load_from_memory(&p).map_err(|e| e.to_string())?.into_rgba8();
+            let px = [i.width() as usize, i.height() as usize];
             if i.height() > 960 { i = image::imageops::thumbnail(&i, (i.width() as f32 * 960.0 / i.height() as f32) as u32, 960); }
-            Ok(egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()))
+            Ok((egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), px))
         }, move |s, r| {
             s.walling.remove(&n);
-            let old = s.wall.remove(&n).and_then(|(t, _)| t);
-            let t = match (r, old) {
-                (Ok(i), Some(mut t)) => { t.set(i, Default::default()); Some(t) }
-                (Ok(i), None) => Some(s.ctx.load_texture(format!("wall{n}"), i, Default::default())),
-                (Err(_), old) => old,
+            let (old, was) = s.wall.remove(&n).map_or((None, [0, 0]), |(t, _, px)| (t, px));
+            let (t, px) = match (r, old) {
+                (Ok((i, px)), Some(mut t)) => { t.set(i, Default::default()); (Some(t), px) }
+                (Ok((i, px)), None) => (Some(s.ctx.load_texture(format!("wall{n}"), i, Default::default())), px),
+                (Err(_), old) => (old, was),
             };
-            s.wall.insert(n, (t, Instant::now()));
+            s.wall.insert(n, (t, Instant::now(), px));
         });
     }
     fn install(&mut self, n: u32, files: Vec<PathBuf>) {
