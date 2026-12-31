@@ -47,13 +47,7 @@ Muốn dùng từ terminal hay cho AI: bấm nút cài CLI trong cài đặt, ho
 
 ## Cài trên macOS
 
-Tải `DroidDesk-mac.tar.gz` ở [Releases](https://github.com/ngoconglinh/Android-Desk/releases/latest) (macOS 11 trở lên, chip Apple hay Intel, mọi file đều là bản universal), rồi:
-
-```
-tar xzf DroidDesk-mac.tar.gz && cd DroidDesk-mac
-xattr -dr com.apple.quarantine .
-./droiddesk-studio
-```
+Tải `DroidDesk-Studio.dmg` ở [Releases](https://github.com/ngoconglinh/Android-Desk/releases/latest) (macOS 11 trở lên, chip Apple hay Intel), mở rồi kéo `DroidDesk Studio` vào Applications. App chưa được Apple ký, nên lần đầu bấm chuột phải rồi chọn Open, hoặc chạy `xattr -dr com.apple.quarantine "/Applications/DroidDesk Studio.app"`. Lần chạy đầu app tự bung Tinydroid, adb và image vào `~/Library/Application Support/DroidDesk`, máy và dữ liệu cũng nằm ở đó. Tạo lại .dmg: `sh studio/pack_mac.sh`.
 
 Máy ảo không có cửa sổ riêng trên Mac: Studio hiện màn hình qua adb (chỉ xem) và có nút mở trang web của máy trong trình duyệt. `droiddesk` dùng như trên Windows nhưng cần Studio đang chạy. Cách build và bản vá: [studio/MAC.md](studio/MAC.md), `tinydroid/tinydroid-mac.patch`.
 

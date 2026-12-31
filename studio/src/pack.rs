@@ -25,22 +25,33 @@ pub fn home() -> PathBuf {
 /// Bung gói trong exe ra home nếu ở đó chưa có đúng gói này. Máy, app và cài đặt của người dùng không nằm trong gói nên giữ nguyên.
 pub fn unpack(exe: &Path, home: &Path) -> io::Result<()> {
     fs::create_dir_all(home)?;
-    let mut f = fs::File::open(exe)?;
-    let size = f.metadata()?.len();
-    if size < TAIL as u64 { return Ok(()); }
-    let mut tail = [0; TAIL];
-    f.seek(SeekFrom::End(-(TAIL as i64)))?;
-    f.read_exact(&mut tail)?;
-    if !tail.ends_with(END) { return Ok(()); } // bản build thường, không mang gói
-    let (len, id) = (u64::from_le_bytes(tail[..8].try_into().unwrap()), &tail[8..72]);
+    // macOS: .app mang gói ở Contents/Resources (pack.zip + pack.id), vì nối đuôi vào exe sẽ làm hỏng chữ ký
+    let res = exe.parent().and_then(Path::parent).map(|p| p.join("Resources")).filter(|r| r.join("pack.zip").is_file());
+    let (new, old) = (home.join("unpack.new"), home.join("unpack.old"));
+    let id: Vec<u8> = if let Some(r) = &res { fs::read(r.join("pack.id"))? } else {
+        let mut f = fs::File::open(exe)?;
+        let size = f.metadata()?.len();
+        if size < TAIL as u64 { return Ok(()); }
+        let mut tail = [0; TAIL];
+        f.seek(SeekFrom::End(-(TAIL as i64)))?;
+        f.read_exact(&mut tail)?;
+        if !tail.ends_with(END) { return Ok(()); } // bản build thường, không mang gói
+        tail[8..72].to_vec()
+    };
     let stamp = home.join("pack.id");
     if fs::read(&stamp).is_ok_and(|x| x == id) { return Ok(()); }
-    let start = size.checked_sub(TAIL as u64 + len).ok_or(io::ErrorKind::InvalidData)?;
-
-    let (new, old) = (home.join("unpack.new"), home.join("unpack.old"));
     for d in [&new, &old] { if d.exists() { fs::remove_dir_all(d)?; } fs::create_dir(d)?; }
-    f.seek(SeekFrom::Start(start))?;
-    io::copy(&mut f.take(len), &mut fs::File::create(new.join("pack.zip"))?)?;
+    if let Some(r) = &res { fs::copy(r.join("pack.zip"), new.join("pack.zip"))?; } else {
+        let mut f = fs::File::open(exe)?;
+        let size = f.metadata()?.len();
+        let mut tail = [0; TAIL];
+        f.seek(SeekFrom::End(-(TAIL as i64)))?;
+        f.read_exact(&mut tail)?;
+        let len = u64::from_le_bytes(tail[..8].try_into().unwrap());
+        let start = size.checked_sub(TAIL as u64 + len).ok_or(io::ErrorKind::InvalidData)?;
+        f.seek(SeekFrom::Start(start))?;
+        io::copy(&mut f.take(len), &mut fs::File::create(new.join("pack.zip"))?)?;
+    }
     let mut c = Command::new(tar());
     c.args(["-xf", "pack.zip"]).current_dir(&new);
     #[cfg(windows)]
