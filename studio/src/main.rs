@@ -191,7 +191,8 @@ impl Studio {
         if self.state(n) != State::Off || self.busy.contains(&n) || self.closing.is_some() { return; }
         let Some(d) = self.conf.devices.get(&n).cloned() else { return };
         if let Err(e) = sys::web_pref(&self.folder(n), d.web) { self.tell(format!("Không ghi được web=always: {e}")); }
-        let mut c = Command::new(self.here.join(sys::exe("tinydroid-multi")));
+        let mut c = Command::new(&self.conf.panel);
+        c.env(ENGINE, "1");
         let shared = self.here.join("shared");
         c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--name", &d.name, "--share"]).arg(&shared);
         if let Some((w, h)) = cover(&d) { c.args(["--fold", &format!("{w}x{h}")]); }
@@ -440,7 +441,11 @@ fn curl(a: &[&str]) -> io::Result<std::process::Output> {
     c.output()
 }
 
+/// Máy ảo là chính exe này chạy lại với biến này: engine Tinydroid nằm trong exe, không còn tệp riêng.
+const ENGINE: &str = "DROIDDESK_ENGINE";
+
 fn main() -> eframe::Result {
+    if std::env::var_os(ENGINE).is_some() { tinydroid::start(); return Ok(()); }
     let here = pack::home();
     let say = |x: String| { rfd::MessageDialog::new().set_title(TITLE).set_description(x).show(); };
     if !sys::only_one(TITLE) { return Ok(()); }

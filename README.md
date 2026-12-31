@@ -26,14 +26,16 @@ git clone https://github.com/zhinea/tinydroid tinydroid-src
 cd tinydroid-src
 git checkout v0.11.5
 git apply ../tinydroid/tinydroid-v0.11.5.patch
-cargo build --release -p tinydroid --no-default-features --target x86_64-pc-windows-gnu
+git apply ../tinydroid/tinydroid-lib.patch   # engine thành thư viện: Studio gọi thẳng, không còn exe riêng
 ```
+
+Tinydroid không còn build riêng: `studio/` phụ thuộc `../tinydroid-src/host` và chứa luôn engine, nên chỉ cần `cargo build --release` ở `studio/` như trên. Máy ảo là chính exe đó chạy lại với biến `DROIDDESK_ENGINE=1`.
 
 Bản vá sửa cả phần Java, nên phải build lại `tinydroid.dex` trong `image/`: xem `docs/building.md` của Tinydroid.
 
 ## Gộp thành một exe
 
-Từ một thư mục có `tinydroid-multi.exe` (là `tinydroid.exe` đã vá), `LICENSE.txt`, `NOTICE.txt` và `image` (từ gói Tinydroid v0.11.5 cho Windows, với `tinydroid.dex`, `home.apk` đã build lại):
+Từ một thư mục có `LICENSE.txt`, `NOTICE.txt` và `image` (từ gói Tinydroid v0.11.5 cho Windows, với `tinydroid.dex`, `home.apk` đã build lại):
 
 ```
 python studio/pack.py <thư mục đó> <Android SDK>/platform-tools droiddesk-studio.exe droiddesk.exe "DroidDesk Studio.exe"
@@ -49,7 +51,7 @@ Muốn dùng từ terminal hay cho AI: bấm nút cài CLI trong cài đặt, ho
 
 Tải `DroidDesk-Studio.dmg` ở [Releases](https://github.com/ngoconglinh/Android-Desk/releases/latest) (macOS 11 trở lên, chip Apple hay Intel), mở rồi kéo `DroidDesk Studio` vào Applications. App chưa được Apple ký, nên lần đầu bấm chuột phải rồi chọn Open, hoặc chạy `xattr -dr com.apple.quarantine "/Applications/DroidDesk Studio.app"`. Lần chạy đầu app tự bung Tinydroid, adb và image vào `~/Library/Application Support/DroidDesk`, máy và dữ liệu cũng nằm ở đó. Tạo lại .dmg: `sh studio/pack_mac.sh`.
 
-Máy ảo không có cửa sổ riêng trên Mac: Studio hiện màn hình qua adb (chỉ xem) và có nút mở trang web của máy trong trình duyệt. `droiddesk` dùng như trên Windows nhưng cần Studio đang chạy. Cách build và bản vá: [studio/MAC.md](studio/MAC.md), `tinydroid/tinydroid-mac.patch`.
+Máy ảo không có cửa sổ riêng trên Mac: Studio hiện màn hình qua adb cho bấm, kéo, cuộn và gõ thẳng lên hình máy (chuột phải = Back). `droiddesk` dùng như trên Windows nhưng cần Studio đang chạy. Cách build và bản vá: [studio/MAC.md](studio/MAC.md), `tinydroid/tinydroid-mac.patch`.
 
 ## Dòng lệnh
 

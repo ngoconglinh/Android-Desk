@@ -1,0 +1,46 @@
+diff --git a/host/Cargo.toml b/host/Cargo.toml
+index d96161c..75734fa 100644
+--- a/host/Cargo.toml
++++ b/host/Cargo.toml
+@@ -4,6 +4,14 @@ version = "0.11.5"
+ edition = "2021"
+ license = "PolyForm-Noncommercial-1.0.0"
+ 
++[lib]
++name = "tinydroid"
++path = "src/main.rs"
++
++[[bin]]
++name = "tinydroid"
++path = "src/bin.rs"
++
+ [features]
+ default = ["trace"]
+ trace = ["tinydroid-core/trace"]
+diff --git b/host/src/bin.rs b/host/src/bin.rs
+new file mode 100644
+index 0000000..2f06b90
+--- /dev/null
++++ b/host/src/bin.rs
+@@ -0,0 +1,2 @@
++#![cfg_attr(windows, windows_subsystem = "windows")]
++fn main() { tinydroid::start() }
+diff --git a/host/src/main.rs b/host/src/main.rs
+index 96a03c4..a3ae019 100644
+--- a/host/src/main.rs
++++ b/host/src/main.rs
+@@ -1,4 +1,3 @@
+-#![cfg_attr(windows, windows_subsystem = "windows")]
+ //! Native front end.
+ //!
+ //!   tinydroid.exe                                        a window (Windows)
+@@ -218,7 +217,8 @@ const HELP: &str = "  --serve PORT     show the screen at http://localhost:PORT
+ struct Opt { link: Option<String>, speaks: Option<String>, console: bool, #[cfg(windows)] window: bool, #[cfg(windows)] from: isize, #[cfg(windows)] died: Option<String>, #[cfg(windows)] rose: Option<(u32, u32)>, nopack: bool, program: bool, adb: Option<u16>, afds: Option<String>, serve: Option<u16>, fds: Option<String>, proxy: Option<String>, apk: String, apps: Vec<String>, open: Option<String>, age: f64, share: String, script: String, cfg: Config, trace: u32, sys: String, data: String, dex: String, quiet: i32, stats: bool }
+ /// The kinds of --trace, by name
+ fn traces(v: &str) -> u32 { v.split(',').map(|t| match t { "class" => T_CLASS, "call" => T_CALL, "exc" => T_EXC, "native" => T_NATIVE, "gc" => T_GC, "thread" => T_THREAD, "jni" => T_JNI, "svc" => T_SVC, "step" => T_STEP, "slow" => T_SLOW, _ => 0 }).fold(0, |x, y| x | y) }
+-fn main() {
++/// The whole program; DroidDesk Studio calls it in the same exe when it is started as the engine.
++pub fn start() {
+     // a panic that nobody waits for ends all of it, whichever thread it is in
+     let tell = std::panic::take_hook();
+     std::panic::set_hook(Box::new(move |i| if !tinydroid_core::a64::trap::heard(i) { tell(i); tally::panicked(i); std::process::abort() }));

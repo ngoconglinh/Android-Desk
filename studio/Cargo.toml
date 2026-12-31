@@ -1,10 +1,11 @@
 [package]
 name = "droiddesk-studio"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
 default-run = "droiddesk-studio"
 
 [dependencies]
+tinydroid = { path = "../../tinydroid-src/host", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -23,3 +24,9 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "unwind"
+
+# engine chạy nhanh hơn ở -O3
+[profile.release.package.tinydroid]
+opt-level = 3
+[profile.release.package.tinydroid-core]
+opt-level = 3

@@ -2,7 +2,7 @@
 import hashlib, io, os, sys, zipfile
 
 desk, adb, studio, cli, out = sys.argv[1:]
-files = [(os.path.join(desk, f), f) for f in ("tinydroid-multi.exe", "LICENSE.txt", "NOTICE.txt")] + [(cli, "droiddesk.exe")]
+files = [(os.path.join(desk, f), f) for f in ("LICENSE.txt", "NOTICE.txt")] + [(cli, "droiddesk.exe")]
 files += [(os.path.join(adb, f), "adb/" + f) for f in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt")]
 for r, _, fs in os.walk(os.path.join(desk, "image")):
     files += [(os.path.join(r, f), os.path.relpath(os.path.join(r, f), desk).replace(os.sep, "/")) for f in fs]

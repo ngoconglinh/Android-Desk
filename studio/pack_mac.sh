@@ -5,8 +5,8 @@ set -e
 d=$1; v=$2; out=$3
 w=$(mktemp -d); app="$w/dmg/DroidDesk Studio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-mkdir "$w/s"; cp "$d/tinydroid" "$w/s/colidroid"; cp -R "$d/droiddesk" "$d/adb" "$d/image" "$w/s/"
-(cd "$w/s" && zip -qry9 "$w/pack.zip" colidroid droiddesk adb image)
+mkdir "$w/s"; cp -R "$d/droiddesk" "$d/adb" "$d/image" "$w/s/"
+(cd "$w/s" && zip -qry9 "$w/pack.zip" droiddesk adb image)
 cp "$w/pack.zip" "$app/Contents/Resources/pack.zip"
 shasum -a 256 "$w/pack.zip" | cut -d' ' -f1 | tr -d '\n' > "$app/Contents/Resources/pack.id"
 cp "$d/droiddesk-studio" "$app/Contents/MacOS/"

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use crate::sys;
 
 const END: &[u8] = b"DROIDDESK";
 const TAIL: usize = 8 + 64 + END.len();
@@ -18,7 +17,7 @@ fn tar() -> PathBuf {
 /// Nơi chứa máy và dữ liệu: cạnh exe nếu ở đó đã có sẵn, không thì %LOCALAPPDATA%\DroidDesk (macOS: ~/Library/Application Support/DroidDesk)
 pub fn home() -> PathBuf {
     let by = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned)).unwrap_or_default();
-    if by.join("devices.json").exists() || by.join(sys::exe("tinydroid-multi")).exists() { return by; }
+    if by.join("devices.json").exists() || by.join("image").exists() { return by; }
     let (var, sub) = if cfg!(windows) { ("LOCALAPPDATA", "DroidDesk") } else { ("HOME", "Library/Application Support/DroidDesk") };
     env::var_os(var).map_or(by, |d| Path::new(&d).join(sub))
 }
