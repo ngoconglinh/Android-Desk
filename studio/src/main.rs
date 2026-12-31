@@ -185,7 +185,7 @@ impl Studio {
         if let Err(e) = sys::web_pref(&self.folder(n), d.web) { self.tell(format!("Không ghi được web=always: {e}")); }
         let mut c = Command::new(self.here.join(sys::exe("tinydroid-multi")));
         let shared = self.here.join("shared");
-        c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--share"]).arg(&shared);
+        c.current_dir(&self.here).arg("--data").arg(self.folder(n)).args(["--adb", &sys::port(n).to_string(), "--size", &format!("{}x{}", d.w, d.h), "--dpi", &d.dpi.to_string(), "--no-stats", "--name", &d.name, "--share"]).arg(&shared);
         if let Some((w, h)) = cover(&d) { c.args(["--fold", &format!("{w}x{h}")]); }
         #[cfg(not(windows))]
         c.args(["--serve", &sys::web(n).to_string(), "--net"]);

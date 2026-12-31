@@ -115,7 +115,7 @@ index cc2afc7..dddeb73 100644
      #[cfg(not(target_arch = "wasm32"))]
      fn unmark_all(&mut self) {
 diff --git a/host/src/main.rs b/host/src/main.rs
-index 42c0053..95cb8c1 100644
+index 42c0053..96a03c4 100644
 --- a/host/src/main.rs
 +++ b/host/src/main.rs
 @@ -210,6 +210,7 @@ const HELP: &str = "  --serve PORT     show the screen at http://localhost:PORT
@@ -126,15 +126,26 @@ index 42c0053..95cb8c1 100644
    --sys DIR --data DIR     system image and storage
    --script \"...\"  headless: wait ms; tap x y; swipe x y x y ms; key n; text s; rotate 0|1; shot f.png; mem.
                     What touches or reads an app (tap, swipe, key, text ...) works for apps under development (android:debuggable)
-@@ -261,6 +262,7 @@ fn main() {
+@@ -261,7 +262,10 @@ fn main() {
              #[cfg(windows)]
              "--offline" => { off = true; i -= 1; }
              "--no-stats" | "--no-telemetry" => { tally::off(); i -= 1; }
 +            "--fold" => { let (w, h) = v.split_once('x').unwrap(); let _: (u16, u16) = (w.parse().unwrap(), h.parse().unwrap()); o.cfg.props.push(("tinydroid.fold".into(), v)); }
              "--dpi" => o.cfg.dpi = v.parse().unwrap(),
++            // each device has its own name, so that Android Studio and adb tell them apart
++            "--name" => { let id: String = v.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect(); for (k, x) in [("ro.product.model", v.as_str()), ("ro.boot.qemu.avd_name", id.as_str()), ("ro.kernel.qemu.avd_name", id.as_str())] { o.cfg.props.push((k.into(), x.into())); } }
              "--fps" => o.cfg.props.push(("tinydroid.fps".into(), v.parse::<u32>().unwrap_or(0).to_string())),
              "--console" => { o.console = true; i -= 1; }
-@@ -380,6 +382,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
+             "--game" | "--no-game" => { o.cfg.props.push(("tinydroid.game".into(), if a[i - 2] == "--game" { "on" } else { "off" }.into())); i -= 1; }
+@@ -311,6 +315,7 @@ fn main() {
+         if !o.window { os::console(); } else { o.cfg.net = !off; if o.adb.is_none() { o.adb = Some(5555); } }
+     }
+     if noadb { o.adb = None; }
++    if let Some(p) = o.adb { o.cfg.props.push(("ro.serialno".into(), format!("tinydroid{p}"))); }
+     #[cfg(target_arch = "x86_64")]
+     if jit { tinydroid_core::a64::jit::offer(os::translate); tinydroid_core::dj::offer(os::java_code); }
+     let _ = jit;
+@@ -380,6 +385,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
      // (the settings lie in its folder)
      #[cfg(windows)]
      if o.window { window_first(&mut o)?; }
@@ -142,7 +153,7 @@ index 42c0053..95cb8c1 100644
      // (a program, or another app of the same device, comes later than that)
      if o.age == 0. && !o.program { old::adopt(&o.data); }
      // language, time zone and clock are those of this computer, unless somebody has chosen others for the device or just for this time
-@@ -819,7 +822,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
+@@ -819,7 +825,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
              "who" => { let on = w.get(1) == Some(&"on"); let l = if on { vec![] } else { let mut l: Vec<(String, usize, usize)> = m.vm.places().into_iter().map(|(n, a, b)| (n.into(), a, b)).collect(); l.extend(tinydroid_core::a64::hle::holders::places(&mut m.vm)); l }; prof::who(on, &std::env::var("TINYDROID_WHO").unwrap_or("/tmp/who.txt".into()), &|ip| tinydroid_core::dj::place(&m.vm, ip), &|| l.clone()) }
              #[cfg(all(feature = "trace", unix))]
              "cpu" => { prof::VM.store(&mut *m.vm, std::sync::atomic::Ordering::Relaxed); prof::cpu(w.get(1) == Some(&"on"), &std::env::var("TINYDROID_CPU").unwrap_or("/tmp/cpu.txt".into()), &|ip| { #[cfg(target_arch = "x86_64")] { tinydroid_core::dj::place(&m.vm, ip) } #[cfg(not(target_arch = "x86_64"))] { let _ = ip; None } }); if w.get(1) != Some(&"on") { prof::java(&|k| m.vm.mpretty(k), f(2).max(40.) as usize); } }
@@ -151,7 +162,7 @@ index 42c0053..95cb8c1 100644
              "malloc" => {
                  let show = |w: &str| { let i = unsafe { libc::mallinfo2() }; let st = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default(); let mut on = false; let mut r = 0u64; for l in st.lines() { if l.contains('-') && l.contains(" rw") { on = l.ends_with("[heap]"); } if on && l.starts_with("Rss:") { r += l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap(); } } println!("{:7.3} malloc {w}: heap rss {} KiB; brk {} KiB, used {} KiB, free {} KiB; mapped {} KiB in {}", t0.elapsed().as_secs_f64(), r, i.arena >> 10, i.uordblks >> 10, i.fordblks >> 10, i.hblkhd >> 10, i.hblks); };
                  show("now"); if c.contains("trim") { unsafe { libc::malloc_trim(0); } show("trimmed"); }
-@@ -866,6 +869,15 @@ fn sharp(o: &Opt, data: &str) -> Option<(i32, i32, i32)> {
+@@ -866,6 +872,15 @@ fn sharp(o: &Opt, data: &str) -> Option<(i32, i32, i32)> {
      let slow = slow("heavy").into_iter().chain(os::battery().and_then(|_| slow("heavy-battery"))).min();
      match slow { Some(n) if most.0 >= n => os::window::less(n), _ => Some(most) }
  }
@@ -167,7 +178,7 @@ index 42c0053..95cb8c1 100644
  /// Before anything is read: which folder, and which size?
  #[cfg(windows)]
  fn window_first(o: &mut Opt) -> Result<(), String> {
-@@ -877,7 +889,8 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
+@@ -877,7 +892,8 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
      if let Some(d) = same { o.data = d; } else {
          // a folder that belongs to all users cannot be written to. One that somebody looks at just now (a scanner for viruses) can, a moment later
          let can = |d: &str| std::fs::create_dir_all(format!("{d}/data/cache")).is_ok() && std::fs::write(format!("{d}/data/cache/.w"), "").is_ok();
@@ -177,7 +188,7 @@ index 42c0053..95cb8c1 100644
      }
      std::fs::create_dir_all(format!("{}/data/cache", o.data)).map_err(|e| format!("{}: {e}", o.data))?;
      let d = std::path::absolute(&o.data).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
-@@ -890,6 +903,7 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
+@@ -890,6 +906,7 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
      if o.cfg.net { o.cfg.net = disk::text(format!("{d}\\network")).map_or(true, |s| s.trim() != "0"); }
      if !std::env::args().any(|a| a == "--size") { let (x, y, z) = w::fit(); o.cfg.w = x; o.cfg.h = y; if !std::env::args().any(|a| a == "--dpi") { o.cfg.dpi = z; } }
      if let Some((x, y, z)) = sharp(o, &d) { o.cfg.w = x; o.cfg.h = y; o.cfg.dpi = z; }
@@ -185,6 +196,38 @@ index 42c0053..95cb8c1 100644
      w::open(o.cfg.w, o.cfg.h, o.cfg.net);
      w::dots(o.cfg.dpi);
      Ok(())
+diff --git a/host/src/one.rs b/host/src/one.rs
+index 4711622..685f901 100644
+--- a/host/src/one.rs
++++ b/host/src/one.rs
+@@ -1,5 +1,5 @@
+-//! One device on this computer, whoever starts it, and from whichever folder, copy or version of the program. It has a claim that the system keeps for a living process and lets go of when
+-//! that ends, however it ends (os::one). There is no file that somebody could delete, and no option, variable or setting for it: who wants two devices has to change this program.
++//! One device for each data folder, whoever starts it, and from whichever copy of the program: two of them would write into the same files. (Changed for personal use: the original allows one
++//! on a computer, and on Linux this one still does.) It has a claim that the system keeps for a living process and lets go of when that ends, however it ends (os::one).
+ use crate::{link, os, Opt};
+ use std::sync::atomic::*;
+ use std::time::{Duration, Instant};
+@@ -16,6 +16,10 @@ pub const TAKEN: i32 = 3;
+ fn within(most: Duration) -> Claim { let t = Instant::now(); loop { match os::one::claim() { Claim::Taken if t.elapsed() < most => std::thread::sleep(Duration::from_millis(20)), c => return c } } }
+ /// Before anything is read or written: this process is the device from now on, or it ends here. `turn`: a script has started it, and it waits until the others are done.
+ pub fn claim(o: &mut Opt, turn: bool) {
++    #[cfg(windows)]
++    if let Err(e) = os::one::of(&o.data) { let e = format!("{}: {e}", o.data); eprintln!("{e}"); if o.window { os::window::say(&[&e]); } std::process::exit(1); }
++    #[cfg(target_os = "macos")]
++    if let Err(e) = os::one::of(&o.data) { eprintln!("{}: {e}", o.data); std::process::exit(1); }
+     // a program of an app needs none: it is a part of the device that has started it, and of nobody else's
+     if o.program { if !os::one::child() { eprintln!("--program: no app has started this"); std::process::exit(TAKEN); } return; }
+     // one that was ended a moment ago may still be on its way out; and on Windows whoever follows another process may be here before that has said so
+@@ -44,7 +48,7 @@ pub fn claim(o: &mut Opt, turn: bool) {
+     // in English where it goes to a terminal or a log
+     let why = |tr: fn(&'static str) -> &'static str| match &c {
+         Claim::Unknown(e) => lang::fill(tr("Tinydroid can't make sure that it is the only one on this computer: {0}"), &[e]),
+-        _ => tr("Tinydroid is already running on this computer. A computer can only run one.").to_string(),
++        _ => tr(if cfg!(any(windows, target_os = "macos")) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
+     };
+     // (Windows does not say it. And only a process that does not have it may ask)
+     #[cfg(unix)]
 diff --git a/host/src/unix/browser.rs b/host/src/unix/browser.rs
 index 26e5301..19c7e21 100644
 --- a/host/src/unix/browser.rs
@@ -702,28 +745,6 @@ index b8618fd..eac8963 100644
 +        if h >= 0 && p.last().is_some_and(|x| x.revents != 0) { let mut v = [0u8; 64]; while libc::read(h, v.as_mut_ptr() as *mut _, 64) > 0 {} }
      });
  }
-diff --git a/host/src/one.rs b/host/src/one.rs
-index 5fc8f32..685f901 100644
---- a/host/src/one.rs
-+++ b/host/src/one.rs
-@@ -18,6 +18,8 @@ fn within(most: Duration) -> Claim { let t = Instant::now(); loop { match os::on
- pub fn claim(o: &mut Opt, turn: bool) {
-     #[cfg(windows)]
-     if let Err(e) = os::one::of(&o.data) { let e = format!("{}: {e}", o.data); eprintln!("{e}"); if o.window { os::window::say(&[&e]); } std::process::exit(1); }
-+    #[cfg(target_os = "macos")]
-+    if let Err(e) = os::one::of(&o.data) { eprintln!("{}: {e}", o.data); std::process::exit(1); }
-     // a program of an app needs none: it is a part of the device that has started it, and of nobody else's
-     if o.program { if !os::one::child() { eprintln!("--program: no app has started this"); std::process::exit(TAKEN); } return; }
-     // one that was ended a moment ago may still be on its way out; and on Windows whoever follows another process may be here before that has said so
-@@ -46,7 +48,7 @@ pub fn claim(o: &mut Opt, turn: bool) {
-     // in English where it goes to a terminal or a log
-     let why = |tr: fn(&'static str) -> &'static str| match &c {
-         Claim::Unknown(e) => lang::fill(tr("Tinydroid can't make sure that it is the only one on this computer: {0}"), &[e]),
--        _ => tr(if cfg!(windows) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
-+        _ => tr(if cfg!(any(windows, target_os = "macos")) { "Tinydroid is already running with this data folder. Give another one with --data." } else { "Tinydroid is already running on this computer. A computer can only run one." }).to_string(),
-     };
-     // (Windows does not say it. And only a process that does not have it may ask)
-     #[cfg(unix)]
 diff --git a/host/src/unix/page_mac.rs b/host/src/unix/page_mac.rs
 new file mode 100644
 index 0000000..40e56fc
