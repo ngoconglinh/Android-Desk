@@ -51,7 +51,7 @@ impl Default for Conf {
 #[derive(Clone, Copy, PartialEq)]
 enum State { Off, Opening, On, Closing }
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Devices, Adb, Settings }
+enum Page { Devices, Wall, Adb, Settings }
 #[derive(Clone, Copy, PartialEq)]
 enum Filter { All, On, Off }
 /// Ô tạo hay sửa máy. n = None: máy mới
@@ -87,6 +87,8 @@ struct Studio {
     toast: (String, Instant), hint: &'static str, closing: Option<Instant>,
     /// bản mới trên GitHub (tên bản, địa chỉ tải) và đang tải bản đó
     news: Option<(String, String)>, updating: bool,
+    /// Tường máy: hình màn hình mới nhất của từng máy đang chạy (lấy qua adb) và máy nào đang có lệnh lấy chưa xong
+    wall: BTreeMap<u32, (Option<egui::TextureHandle>, Instant)>, walling: BTreeSet<u32>,
     /// macOS: hình màn hình lấy qua adb (máy nào), và đang có lệnh lấy chưa xong
     #[cfg(not(windows))]
     view: Option<(u32, egui::TextureHandle)>,
@@ -122,7 +124,7 @@ impl Studio {
         let mut s = Studio {
             chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
             log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
-            page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
+            wall: BTreeMap::new(), walling: BTreeSet::new(), page: Page::Wall, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
             #[cfg(not(windows))] view: None, #[cfg(not(windows))] pad: None, #[cfg(not(windows))] pressed: false, #[cfg(not(windows))] grabbing: false,
         };
         s.weigh(s.conf.devices.keys().copied().collect());
@@ -318,6 +320,26 @@ impl Studio {
         }, move |s, r| {
             s.grabbing = false;
             if let Ok(i) = r { match &mut s.view { Some((m, t)) if *m == n => t.set(i, Default::default()), v => *v = Some((n, s.ctx.load_texture("screen", i, Default::default()))) } }
+        });
+    }
+    /// Tường máy: lấy hình của máy n, tối đa hai lần một giây, thu nhỏ cho nhẹ
+    fn grab_wall(&mut self, n: u32) {
+        if self.walling.contains(&n) || self.wall.get(&n).is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(500)) { return; }
+        self.walling.insert(n);
+        self.bg(move || -> Result<egui::ColorImage, String> {
+            let p = sys::shell(n, "screencap -p", 5).map_err(|e| e.to_string())?;
+            let mut i = image::load_from_memory(&p).map_err(|e| e.to_string())?.into_rgba8();
+            if i.height() > 960 { i = image::imageops::thumbnail(&i, (i.width() as f32 * 960.0 / i.height() as f32) as u32, 960); }
+            Ok(egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()))
+        }, move |s, r| {
+            s.walling.remove(&n);
+            let old = s.wall.remove(&n).and_then(|(t, _)| t);
+            let t = match (r, old) {
+                (Ok(i), Some(mut t)) => { t.set(i, Default::default()); Some(t) }
+                (Ok(i), None) => Some(s.ctx.load_texture(format!("wall{n}"), i, Default::default())),
+                (Err(_), old) => old,
+            };
+            s.wall.insert(n, (t, Instant::now()));
         });
     }
     fn install(&mut self, n: u32, files: Vec<PathBuf>) {

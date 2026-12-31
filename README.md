@@ -9,6 +9,10 @@ Chạy và điều khiển nhiều máy ảo Android nhẹ cùng lúc trên Wind
   <img src="docs/studio-dark.png" alt="DroidDesk Studio, giao diện tối" width="49%">
 </p>
 
+<p align="center">
+  <img src="docs/studio-wall.png" alt="Tường máy: mọi máy đang chạy trong một khung" width="80%">
+</p>
+
 | Thư mục | Nội dung |
 |---|---|
 | `studio/` | `droiddesk-studio.exe`: bảng điều khiển; `droiddesk.exe`: dòng lệnh |

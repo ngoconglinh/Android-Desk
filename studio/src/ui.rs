@@ -27,6 +27,7 @@ macro_rules! icons { ($($n:ident $s:literal)*) => { $(const $n: Icon = Icon(conc
 struct Icon(&'static str, &'static str);
 icons! {
     DEVICES r#"<rect x="3" y="4" width="13" height="10" rx="2"/><rect x="13" y="9" width="8" height="12" rx="2"/><path d="M7 18h3"/>"#
+    GRID r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>"#
     TERM r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>"#
     TUNE r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
     PLUS r#"<path d="M12 5v14M5 12h14"/>"#
@@ -183,6 +184,9 @@ impl Studio {
             CentralPanel::default().frame(right.inner_margin(8)).show(ui, |ui| self.right(ui, &mut screen, &mut logs));
         } else {
             Panel::left("side").exact_size(172.0).resizable(false).frame(plain.fill(side()).inner_margin(10)).show(ui, |ui| self.side(ui));
+            if self.page == Page::Wall {
+                CentralPanel::default().frame(plain.fill(paper()).inner_margin(16)).show(ui, |ui| self.wall(ui));
+            } else {
             let room = all.width() - 172.0;
             let w = (room * self.conf.share).clamp(390.0, room - 480.0);
             Panel::right("right").exact_size(w).resizable(false).frame(right).show(ui, |ui| self.right(ui, &mut screen, &mut logs));
@@ -197,6 +201,7 @@ impl Studio {
                     self.logcat(ui);
                 }
                 Page::Settings => self.settings(ui),
+                Page::Wall => {}
             });
             // Kéo mép trái của khung máy để đổi bề rộng, bấm đúp để về mặc định
             let x = all.right() - w;
@@ -205,6 +210,7 @@ impl Studio {
             if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) { self.conf.share = (all.right() - p.x).clamp(390.0, room - 480.0) / room; ctx.request_repaint(); }
             if r.double_clicked() { self.conf.share = SHARE_OF; }
             if r.drag_stopped() || r.double_clicked() { self.save(); }
+            }
         }
         self.log.follow((logs && self.state(self.chosen) == State::On).then_some(self.chosen));
         self.modal(&ctx);
@@ -269,10 +275,56 @@ impl Studio {
             bar(ui, v.ram.0 as f32 / v.ram.1.max(1) as f32);
         });
         ui.spacing_mut().item_spacing.y = 3.0;
-        for (p, i, x) in [(Page::Devices, DEVICES, "Máy ảo"), (Page::Adb, TERM, "ADB & Logcat"), (Page::Settings, TUNE, "Cài đặt")] {
+        for (p, i, x) in [(Page::Devices, DEVICES, "Máy ảo"), (Page::Wall, GRID, "Tường máy"), (Page::Adb, TERM, "ADB & Logcat"), (Page::Settings, TUNE, "Cài đặt")] {
             let r = option(ui, Look::Nav, Some(i), x, self.page == p, true);
             if p == Page::Devices { chip(&mut child(ui, r.rect.shrink2(vec2(8.0, 8.0)), "count", Layout::right_to_left(Align::Center)), &self.conf.devices.len().to_string(), true); }
             if r.clicked() { self.page = p; }
+        }
+    }
+    /// Tường máy: mọi máy đang chạy trong một khung, cùng tỉ lệ; bấm vào một máy để mở nó ở mục Máy ảo
+    fn wall(&mut self, ui: &mut Ui) {
+        let on = self.running();
+        self.wall.retain(|n, _| on.contains(n));
+        ui.horizontal(|ui| {
+            ui.label(bold("Tường máy", 20.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| chip(ui, &format!("{} máy đang chạy", on.len()), true));
+        });
+        ui.add_space(8.0);
+        if on.is_empty() { ui.label(soft("Chưa có máy nào đang chạy. Khởi chạy máy ở mục Máy ảo.")); return; }
+        for &n in &on { self.grab_wall(n); }
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let area = ui.available_rect_before_wrap();
+        // tỉ lệ theo hình thật (máy có thể đang xoay ngang), chưa có hình thì theo cấu hình
+        let dims: Vec<(f32, f32)> = on.iter().map(|n| match self.wall.get(n) {
+            Some((Some(t), _)) => (t.size()[0] as f32, t.size()[1] as f32),
+            _ => self.conf.devices.get(n).map_or((9.0, 16.0), |d| (d.w as f32, d.h as f32)),
+        }).collect();
+        let (gap, label, k) = (16.0, 42.0, on.len());
+        // ô đều nhau, mỗi máy vừa khít ô của nó; chọn số cột cho tổng diện tích màn hình lớn nhất
+        let cell_of = |c: usize| {
+            let rows = k.div_ceil(c);
+            ((area.width() - gap * (c - 1) as f32) / c as f32, (area.height() - gap * (rows - 1) as f32) / rows as f32 - label)
+        };
+        let fit = |c: usize| { let (cw, ch) = cell_of(c); dims.iter().map(|(w, h)| (((cw - 10.0) / w).min((ch - 10.0) / h)).powi(2) * w * h).sum::<f32>() };
+        let cols = (1..=k).max_by(|a, b| fit(*a).total_cmp(&fit(*b))).unwrap();
+        let (mw, mh) = cell_of(cols);
+        let rows = k.div_ceil(cols);
+        let origin = pos2(area.center().x - (mw * cols as f32 + gap * (cols - 1) as f32) / 2.0, area.top() + ((area.height() - (mh + label) * rows as f32 - gap * (rows - 1) as f32) / 2.0).max(0.0));
+        for (i, &n) in on.iter().enumerate() {
+            let scale = ((mw - 10.0) / dims[i].0).min((mh - 10.0) / dims[i].1);
+            let (w, h) = (dims[i].0 * scale, dims[i].1 * scale);
+            let cell = Rect::from_min_size(origin + vec2((i % cols) as f32 * (mw + gap), (i / cols) as f32 * (mh + label + gap)), vec2(mw, mh + label));
+            let scr = Rect::from_center_size(pos2(cell.center().x, cell.top() + mh / 2.0), vec2(w, h));
+            let resp = ui.interact(cell, egui::Id::new(("wall", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let p = ui.painter();
+            p.rect_filled(scr.expand(5.0), 14, if resp.hovered() { green() } else { Color32::from_rgb(0x16, 0x1b, 0x17) });
+            match self.wall.get(&n) {
+                Some((Some(t), _)) => { p.image(t.id(), scr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+                _ => { p.rect_filled(scr, 8, Color32::from_rgb(0x22, 0x28, 0x23)); p.text(scr.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), Color32::GRAY); }
+            }
+            p.text(pos2(cell.center().x, cell.bottom() - label + 10.0), Align2::CENTER_TOP, self.name(n), FontId::proportional(14.0), ink());
+            p.text(pos2(cell.center().x, cell.bottom() - label + 30.0), Align2::CENTER_TOP, format!("{} · {}", sys::serial(n), self.conf.devices.get(&n).map_or(String::new(), |d| format!("{}×{}", d.w, d.h))), FontId::monospace(11.0), sub());
+            if resp.clicked() { self.chosen = n; self.page = Page::Devices; }
         }
     }
     fn devices(&mut self, ui: &mut Ui) {
