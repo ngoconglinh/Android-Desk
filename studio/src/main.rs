@@ -90,6 +90,11 @@ struct Studio {
     /// macOS: hình màn hình lấy qua adb (máy nào), và đang có lệnh lấy chưa xong
     #[cfg(not(windows))]
     view: Option<(u32, egui::TextureHandle)>,
+    /// nối vào trang web của máy để gửi chạm và phím, và đang giữ chuột
+    #[cfg(not(windows))]
+    pad: Option<(u32, std::net::TcpStream)>,
+    #[cfg(not(windows))]
+    pressed: bool,
     #[cfg(not(windows))]
     grabbing: bool,
 }
@@ -118,7 +123,7 @@ impl Studio {
             chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
             log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
             page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
-            #[cfg(not(windows))] view: None, #[cfg(not(windows))] grabbing: false,
+            #[cfg(not(windows))] view: None, #[cfg(not(windows))] pad: None, #[cfg(not(windows))] pressed: false, #[cfg(not(windows))] grabbing: false,
         };
         s.weigh(s.conf.devices.keys().copied().collect());
         // lần trước bảng đóng khi đang nhân bản. Máy đã có trong danh sách thì chép xong rồi, chỉ còn sót dấu

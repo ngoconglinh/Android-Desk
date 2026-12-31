@@ -30,6 +30,35 @@ impl Drop for Slot { fn drop(&mut self) { for k in &mut self.kids { let _ = k.ki
 
 pub fn focus(_: isize) {}
 
+/// Nối vào trang web của máy (web socket) chỉ để gửi chạm, phím, cuộn; hình vẫn lấy qua adb.
+/// Máy không nhận ack nên chỉ gửi tối đa một khung hình rồi thôi.
+pub fn pad(web: u32) -> io::Result<TcpStream> {
+    let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], web as u16).into(), Duration::from_millis(300))?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(Duration::from_millis(800)))?;
+    s.set_write_timeout(Some(Duration::from_millis(300)))?;
+    write!(s, "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{web}\r\nOrigin: http://127.0.0.1:{web}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
+    let mut head = vec![];
+    let mut b = [0u8];
+    while !head.ends_with(b"\r\n\r\n") { if s.read(&mut b)? == 0 || head.len() > 4096 { return Err(io::ErrorKind::UnexpectedEof.into()); } head.push(b[0]); }
+    if !head.starts_with(b"HTTP/1.1 101") { return Err(io::Error::other("máy không nhận")); }
+    // đọc bỏ những gì máy gửi, để nó không đầy
+    let mut r = s.try_clone()?;
+    r.set_read_timeout(None)?;
+    std::thread::spawn(move || { let mut b = [0u8; 4096]; while r.read(&mut b).is_ok_and(|n| n > 0) {} });
+    Ok(s)
+}
+/// Một tin chữ, che bằng khóa như web socket đòi
+pub fn pad_send(s: &mut TcpStream, msg: &str) -> io::Result<()> {
+    let m = msg.as_bytes();
+    let mut f = vec![0x81];
+    if m.len() < 126 { f.push(0x80 | m.len() as u8); } else { f.push(0x80 | 126); f.extend((m.len().min(65535) as u16).to_be_bytes()); }
+    let k = [0x5a, 0xa5, 0x3c, 0xc3];
+    f.extend(k);
+    f.extend(m.iter().take(65535).enumerate().map(|(i, x)| x ^ k[i % 4]));
+    s.write_all(&f)
+}
+
 /// Giữ khóa đến hết chương trình. false: có bản khác đang giữ
 fn lock(name: &str, wait: bool) -> bool {
     let Ok(f) = File::create(std::env::temp_dir().join(name)) else { return true };

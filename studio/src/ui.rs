@@ -505,10 +505,41 @@ impl Studio {
             Some((m, t)) if *m == n => { ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
             _ => { ui.painter().text(r.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), sub()); }
         }
-        let mut u = child(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 24.0), vec2(r.width(), 28.0)), "web", Layout::top_down(Align::Center));
-        if button(&mut u, None, "Mở trong trình duyệt", Kind::Normal, true) {
-            if let Err(e) = Command::new("open").arg(format!("http://localhost:{}", sys::web(n))).spawn() { self.tell(format!("Không mở được trình duyệt: {e}")); }
-        }
+        self.touch(ui, n, r);
+    }
+    /// macOS: chuột, cuộn và bàn phím trên hình máy đi thẳng vào máy, như cửa sổ máy của Windows
+    #[cfg(not(windows))]
+    fn touch(&mut self, ui: &mut Ui, n: u32, r: Rect) {
+        let (tw, th) = match &self.view { Some((m, t)) if *m == n => (t.size()[0] as f32, t.size()[1] as f32), _ => return };
+        let resp = ui.interact(r, egui::Id::new(("pad", n)), Sense::click_and_drag());
+        if resp.has_focus() { ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })); }
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let at = |p: Pos2| format!("{} {}", ((p.x - r.left()) / r.width() * tw).clamp(0.0, tw - 1.0).round(), ((p.y - r.top()) / r.height() * th).clamp(0.0, th - 1.0).round());
+        let (mut out, mut down, focus) = (Vec::<String>::new(), self.pressed, resp.has_focus());
+        let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| r.contains(*p));
+        ui.input(|i| for e in &i.events { match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if r.contains(*pos) && resp.hovered() => { down = true; out.push(format!("t 0 {}", at(*pos))); }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } if down => { down = false; out.push(format!("t 1 {}", at(*pos))); }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, .. } if r.contains(*pos) => { out.push("k 0 4 0".into()); out.push("k 1 4 0".into()); }
+            egui::Event::PointerMoved(p) if down => out.push(format!("t 2 {}", at(*p))),
+            egui::Event::MouseWheel { unit, delta, .. } => if let Some(p) = hover {
+                let k = match unit { egui::MouseWheelUnit::Point => 1.0, egui::MouseWheelUnit::Line => 33.0, egui::MouseWheelUnit::Page => 400.0 };
+                let far = |d: f32| (d * k * 1.4).clamp(-120.0, 120.0);
+                out.push(format!("w {} {} {} {}", at(p), far(delta.x), far(delta.y), ((delta.x.abs() + delta.y.abs()) * k >= 50.0) as u8));
+            }
+            egui::Event::Text(t) if focus => out.push(format!("x {t}")),
+            egui::Event::Paste(t) if focus => out.push(format!("x {t}")),
+            egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if focus && !modifiers.command => {
+                let code = match key { Key::Backspace => 67, Key::Enter => 66, Key::Tab => 61, Key::Escape => 4, Key::ArrowUp => 19, Key::ArrowDown => 20, Key::ArrowLeft => 21, Key::ArrowRight => 22, Key::Delete => 112, Key::Home => 122, Key::End => 123, _ => 0 };
+                if code != 0 { out.push(format!("k {} {code} 0", if *pressed { 0 } else { 1 })); }
+            }
+            _ => {}
+        } });
+        self.pressed = down;
+        if resp.is_pointer_button_down_on() { resp.request_focus(); }
+        if out.is_empty() { return; }
+        if self.pad.as_ref().is_none_or(|(m, _)| *m != n) { self.pad = sys::pad(sys::web(n)).ok().map(|s| (n, s)); }
+        if let Some((_, s)) = &mut self.pad { if out.iter().any(|m| sys::pad_send(s, m).is_err()) { self.pad = None; } }
     }
     fn modal(&mut self, ctx: &Context) {
         let Some(mut ask) = self.ask.take() else { return };
