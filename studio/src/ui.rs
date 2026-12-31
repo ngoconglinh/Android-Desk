@@ -204,7 +204,7 @@ impl Studio {
         let menu = self.conf.hide && egui::Popup::is_any_open(&ctx); // danh sách chọn máy xổ xuống đúng chỗ màn hình
         let at = screen.filter(|_| self.ask.is_none() && !menu && self.seen(self.chosen).wnd != 0).map(|r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|x| (x * k).round() as i32));
         for (n, s) in self.slots.lock().unwrap().iter_mut() { s.place(at.filter(|_| *n == self.chosen)); }
-        if !full { self.edges(ui, all); }
+        if !full && cfg!(windows) { self.edges(ui, all); }
     }
     /// Cửa sổ không có khung của Windows, nên mép của nó do ở đây lo
     fn edges(&self, ui: &Ui, r: Rect) {
@@ -226,16 +226,17 @@ impl Studio {
         if drag.double_clicked() { ctx.send_viewport_cmd(ViewportCommand::Maximized(!full)); } else if drag.drag_started() { ctx.send_viewport_cmd(ViewportCommand::StartDrag); }
         ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, LINE));
         let mut u = child(ui, r.with_min_x(12.0), "l", Layout::left_to_right(Align::Center));
+        if cfg!(target_os = "macos") { u.add_space(70.0); } // chỗ cho ba nút đỏ vàng xanh của macOS
         let (l, _) = u.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         u.painter().rect_filled(l, 4, GREEN);
         img(DROID, WHITE, 14.0).paint_at(&u, mid(l, 14.0));
         u.label(bold(TITLE, 12.0));
         if button(&mut u, Some(DEVICES), if self.conf.hide { "Hiện danh sách máy" } else { "Ẩn danh sách máy" }, Kind::Normal, true) { self.hide(); }
-        pill(&mut u, if cfg!(windows) { "Tinydroid v0.11.5 · Windows x64" } else { "Tinydroid v0.11.5 · macOS" }, None);
+        pill(&mut u, &format!("{} v0.11.5 · {}", sys::ENGINE, if cfg!(windows) { "Windows x64" } else { "macOS" }), None);
         if self.toast.1.elapsed() < Duration::from_secs(7) { u.add_space(12.0); u.label(bold(&self.toast.0, 12.0)); }
         let mut u = child(ui, r, "r", Layout::right_to_left(Align::Center));
         u.spacing_mut().item_spacing.x = 0.0;
-        for (i, name) in ["Đóng", if full { "Thu lại" } else { "Phóng to" }, "Thu nhỏ"].into_iter().enumerate() {
+        for (i, name) in ["Đóng", if full { "Thu lại" } else { "Phóng to" }, "Thu nhỏ"].into_iter().enumerate().take(if cfg!(windows) { 3 } else { 0 }) {
             let (b, resp) = u.allocate_exact_size(vec2(44.0, 37.0), Sense::click());
             let resp = named(resp, true, name);
             if resp.hovered() { u.painter().rect_filled(b, 0, if i == 0 { RED } else { c(0xdde3dc) }); }
@@ -268,7 +269,7 @@ impl Studio {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let on = self.running();
             ui.label(bold("Quản lý máy ảo Android", 20.0));
-            ui.label(soft("Khởi chạy, theo dõi tài nguyên và điều khiển các máy Tinydroid."));
+            ui.label(soft(format!("Khởi chạy, theo dõi tài nguyên và điều khiển các máy {}.", sys::ENGINE)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if button(ui, Some(REFRESH), "Làm mới ADB", Kind::Normal, true) { self.adb_again(); }

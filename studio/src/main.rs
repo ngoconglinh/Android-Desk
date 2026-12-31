@@ -387,7 +387,7 @@ fn main() -> eframe::Result {
     let say = |x: String| { rfd::MessageDialog::new().set_title(TITLE).set_description(x).show(); };
     if !sys::only_one(TITLE) { return Ok(()); }
     let exe = std::env::current_exe().unwrap_or_default();
-    if let Err(e) = pack::unpack(&exe, &here) { say(format!("Không bung được Tinydroid ra {}: {e}", here.display())); return Ok(()); }
+    if let Err(e) = pack::unpack(&exe, &here) { say(format!("Không bung được {} ra {}: {e}", sys::ENGINE, here.display())); return Ok(()); }
     let mut conf = match fs::read_to_string(here.join("devices.json")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Conf::default(),
         r => match r.map_err(|e| e.to_string()).and_then(|x| serde_json::from_str(&x).map_err(|e| e.to_string())) { Ok(c) => c, Err(e) => { say(format!("Không đọc được devices.json: {e}")); return Ok(()); } } // không ghi đè danh sách máy của người dùng
@@ -395,7 +395,10 @@ fn main() -> eframe::Result {
     conf.panel = exe;
     let adb = here.join("adb").join(sys::exe("adb"));
     if !Path::new(&conf.adb).is_file() && adb.is_file() { conf.adb = adb.display().to_string(); }
-    let view = egui::ViewportBuilder::default().with_title(TITLE).with_icon(ui::app_icon()).with_decorations(false).with_drag_and_drop(false).with_inner_size([1500.0, 1010.0]).with_min_inner_size([1100.0, 640.0]);
+    let view = egui::ViewportBuilder::default().with_title(TITLE).with_icon(ui::app_icon()).with_decorations(cfg!(not(windows))).with_drag_and_drop(false).with_inner_size([1500.0, 1010.0]).with_min_inner_size([1100.0, 640.0]);
+    // macOS: khung của hệ điều hành, thanh tiêu đề trong suốt để ba nút đỏ vàng xanh nằm trên thanh đầu của bảng
+    #[cfg(target_os = "macos")]
+    let view = view.with_fullsize_content_view(true).with_title_shown(false);
     let r = eframe::run_native(TITLE, eframe::NativeOptions { viewport: view, centered: true, ..Default::default() }, Box::new(|c| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         // Windows: cửa sổ máy là cửa sổ con của cửa sổ này. macOS: không cần

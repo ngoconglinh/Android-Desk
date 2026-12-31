@@ -1,11 +1,12 @@
 #!/bin/sh
 # Gộp thành "DroidDesk Studio.app" và .dmg (chạy trên Mac).
-# Dùng: sh pack_mac.sh <thư mục có droiddesk-studio, droiddesk, tinydroid, image/, adb/adb> <phiên bản> <dmg ra>
+# Dùng: sh pack_mac.sh <thư mục có droiddesk-studio, droiddesk, tinydroid (thành colidroid trong gói), image/, adb/adb> <phiên bản> <dmg ra>
 set -e
 d=$1; v=$2; out=$3
 w=$(mktemp -d); app="$w/dmg/DroidDesk Studio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-(cd "$d" && zip -qry9 "$w/pack.zip" tinydroid droiddesk adb image)
+mkdir "$w/s"; cp "$d/tinydroid" "$w/s/colidroid"; cp -R "$d/droiddesk" "$d/adb" "$d/image" "$w/s/"
+(cd "$w/s" && zip -qry9 "$w/pack.zip" colidroid droiddesk adb image)
 cp "$w/pack.zip" "$app/Contents/Resources/pack.zip"
 shasum -a 256 "$w/pack.zip" | cut -d' ' -f1 | tr -d '\n' > "$app/Contents/Resources/pack.id"
 cp "$d/droiddesk-studio" "$app/Contents/MacOS/"

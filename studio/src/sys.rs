@@ -14,8 +14,10 @@ mod os;
 mod os;
 pub use os::*;
 
-/// Tên tệp chạy được: Windows thêm .exe; macOS: tinydroid-multi là tinydroid
-pub fn exe(name: &str) -> String { if cfg!(windows) { format!("{name}.exe") } else { name.trim_end_matches("-multi").into() } }
+/// Tên tệp chạy được: Windows thêm .exe; macOS: tinydroid-multi là colidroid
+pub fn exe(name: &str) -> String { if cfg!(windows) { format!("{name}.exe") } else if name == "tinydroid-multi" { "colidroid".into() } else { name.into() } }
+/// Tên của phần chạy máy ảo trên giao diện: bản macOS gọi là ColiDroid
+pub const ENGINE: &str = if cfg!(windows) { "Tinydroid" } else { "ColiDroid" };
 
 // ---- máy ----
 /// adb chỉ tự tìm các máy ở cổng 5555..5585
