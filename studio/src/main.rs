@@ -38,13 +38,13 @@ enum Told {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostart: bool, share: f32, hide: bool,
+struct Conf { devices: BTreeMap<u32, Dev>, adb: String, shots: PathBuf, autostart: bool, share: f32, hide: bool, dark: bool,
     /// exe của bảng, để droiddesk.exe mở được nó: nó có thể nằm ở thư mục khác
     panel: PathBuf }
 impl Default for Conf {
     fn default() -> Self {
         let dev = |name: &str, w, h, dpi| Dev { name: name.into(), w, h, dpi, web: false };
-        Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: pack::home().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false, panel: PathBuf::new() }
+        Conf { devices: [(1, dev("Phone_720", 720, 1280, 320)), (2, dev("Phone_1080", 1080, 2400, 420)), (3, dev("Tablet_1600", 1600, 2560, 320))].into(), adb: "adb".into(), shots: pack::home().join("screenshots"), autostart: false, share: ui::SHARE_OF, hide: false, dark: false, panel: PathBuf::new() }
     }
 }
 
@@ -85,6 +85,8 @@ struct Studio {
     /// Góc mở của máy gập đang chọn (chưa hỏi được: None), và đang có lệnh gập chưa xong
     hinge: Option<u32>, folding: bool,
     toast: (String, Instant), hint: &'static str, closing: Option<Instant>,
+    /// bản mới trên GitHub (tên bản, địa chỉ tải) và đang tải bản đó
+    news: Option<(String, String)>, updating: bool,
     /// macOS: hình màn hình lấy qua adb (máy nào), và đang có lệnh lấy chưa xong
     #[cfg(not(windows))]
     view: Option<(u32, egui::TextureHandle)>,
@@ -115,7 +117,7 @@ impl Studio {
         let mut s = Studio {
             chosen: conf.devices.keys().next().copied().unwrap_or(0), adb_e: conf.adb.clone(), shots_e: conf.shots.display().to_string(),
             log: log::Log::new(ctx.clone()), here, conf, ctx, main, post, jobs, slots, seen: BTreeMap::new(), opened: BTreeMap::new(), after: BTreeSet::new(), busy: BTreeSet::new(), failed: Default::default(), disk: BTreeMap::new(), vitals: Vitals::default(),
-            page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None,
+            page: Page::Devices, logs: false, filter: Filter::All, find: String::new(), ask: None, choose: None, fps: String::new(), hinge: None, folding: false, toast: (String::new(), Instant::now()), hint: "", closing: None, news: None, updating: false,
             #[cfg(not(windows))] view: None, #[cfg(not(windows))] grabbing: false,
         };
         s.weigh(s.conf.devices.keys().copied().collect());
@@ -135,6 +137,7 @@ impl Studio {
         s.save(); // droiddesk.exe đọc tệp này
         s.adb_again();
         if s.conf.autostart { s.start_all(); }
+        s.check_update(false);
         s
     }
     /// Làm ở luồng khác, rồi đưa kết quả về giao diện
@@ -328,6 +331,48 @@ impl Studio {
         self.tell("Đang nối ADB…");
         self.bg(move || sys::adb(&exe, &["start-server".as_ref()]), |s, r| s.tell(match r { Ok(o) if o.status.success() => "ADB đã sẵn sàng".into(), Ok(_) => "ADB không khởi động được".into(), Err(e) => format!("ADB lỗi: {e}") }));
     }
+    /// Hỏi GitHub bản mới nhất (curl có sẵn trên Windows 10+ và macOS)
+    fn check_update(&mut self, say: bool) {
+        let want = if cfg!(windows) { "DroidDesk-Studio.exe" } else { "DroidDesk-Studio.dmg" };
+        self.bg(move || {
+            let o = curl(&["-fsS", "-m", "20", "-H", "User-Agent: DroidDesk", "https://api.github.com/repos/ngoconglinh/Android-Desk/releases/latest"]).ok().filter(|o| o.status.success())?;
+            let j: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+            let tag = j["tag_name"].as_str()?.to_string();
+            let url = j["assets"].as_array()?.iter().find(|a| a["name"] == want)?["browser_download_url"].as_str()?.to_string();
+            Some((tag, url))
+        }, move |s, r| {
+            let ver = |t: &str| t.trim_start_matches('v').split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+            s.news = r.clone().filter(|(t, _)| ver(t) > ver(env!("CARGO_PKG_VERSION")));
+            if say { s.tell(match (&r, &s.news) { (None, _) => "Không hỏi được GitHub".into(), (_, Some((t, _))) => format!("Có bản mới {t}"), _ => "Đang dùng bản mới nhất".into() }); }
+        });
+    }
+    /// Tải bản mới, rồi một tiến trình riêng chờ bảng này đóng, thay bản cũ và mở lại
+    fn update(&mut self) {
+        let Some((_, url)) = self.news.clone() else { return };
+        self.updating = true;
+        self.tell("Đang tải bản mới…");
+        let me = std::env::current_exe().unwrap_or_default();
+        let dest = self.here.join(if cfg!(windows) { "update.exe" } else { "update.dmg" });
+        self.bg(move || -> Result<(), String> {
+            let d = dest.display().to_string();
+            let o = curl(&["-fL", "-sS", "-m", "900", "-o", &d, &url]).map_err(|e| e.to_string())?;
+            if !o.status.success() { return Err(String::from_utf8_lossy(&o.stderr).trim().to_string()); }
+            let pid = std::process::id();
+            #[cfg(windows)]
+            let mut c = { let q = |p: &Path| p.display().to_string().replace('\'', "''"); let mut c = Command::new("powershell"); c.args(["-NoProfile", "-Command", &format!("Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Move-Item -Force '{}' '{}'; Start-Process '{}'", q(&dest), q(&me), q(&me))]).creation_flags(0x0800_0000); c };
+            #[cfg(not(windows))]
+            let mut c = {
+                let app = me.ancestors().nth(3).filter(|a| a.extension().is_some_and(|e| e == "app")).ok_or("không phải bản cài .app")?;
+                let mut c = Command::new("sh");
+                c.args(["-c", "while kill -0 $1 2>/dev/null; do sleep 0.3; done; m=/tmp/droiddesk_update; rm -rf \"$m\"; mkdir -p \"$m\"; hdiutil attach -nobrowse -quiet -mountpoint \"$m\" \"$2\" && rm -rf \"$3\" && cp -R \"$m/DroidDesk Studio.app\" \"$3\"; hdiutil detach -quiet \"$m\"; xattr -dr com.apple.quarantine \"$3\"; rm -f \"$2\"; open \"$3\"", "sh", &pid.to_string()]).arg(&dest).arg(app);
+                c
+            };
+            c.spawn().map(|_| ()).map_err(|e| e.to_string())
+        }, |s, r| match r {
+            Ok(()) => { s.tell("Đang cập nhật, DroidDesk sẽ tự mở lại…"); s.ctx.send_viewport_cmd(ViewportCommand::Close); }
+            Err(e) => { s.updating = false; s.tell(format!("Không cập nhật được: {e}")); }
+        });
+    }
     fn setup_cli(&self) {
         let mut c = Command::new(self.here.join(sys::exe("droiddesk")));
         c.arg("setup");
@@ -382,6 +427,14 @@ impl eframe::App for Studio {
     }
 }
 
+fn curl(a: &[&str]) -> io::Result<std::process::Output> {
+    let mut c = Command::new("curl");
+    c.args(a);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c.output()
+}
+
 fn main() -> eframe::Result {
     let here = pack::home();
     let say = |x: String| { rfd::MessageDialog::new().set_title(TITLE).set_description(x).show(); };
@@ -403,7 +456,7 @@ fn main() -> eframe::Result {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         // Windows: cửa sổ máy là cửa sổ con của cửa sổ này. macOS: không cần
         let main = match c.window_handle()?.as_raw() { RawWindowHandle::Win32(w) => w.hwnd.get(), _ if cfg!(windows) => return Err("cần Windows".into()), _ => 0 };
-        ui::style(&c.egui_ctx);
+        ui::style(&c.egui_ctx, conf.dark);
         Ok(Box::new(Studio::new(c.egui_ctx.clone(), main, here, conf)))
     }));
     if let Err(e) = &r { say(format!("Không mở được cửa sổ: {e}")); }

@@ -4,15 +4,19 @@ use egui::{Align, Align2, Button, CentralPanel, Color32, ComboBox, CornerRadius,
 use std::sync::Arc;
 
 const fn c(x: u32) -> Color32 { Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8) }
-const GREEN: Color32 = c(0x00522f);
-const INK: Color32 = c(0x1c211d);
-const SOFT: Color32 = c(0x5c665f);
-const LINE: Color32 = c(0xc9cfc8);
-const SIDE: Color32 = c(0xf0f3ee);
-const RED: Color32 = c(0xb91c1c);
-const MINT: Color32 = c(0xd6e7dc);
-const WHITE: Color32 = Color32::WHITE;
 const NONE: Color32 = Color32::TRANSPARENT;
+/// Chế độ tối: một cờ chung, màu đọc theo nó mỗi lần vẽ
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn pick(light: u32, dark: u32) -> Color32 { c(if DARK.load(std::sync::atomic::Ordering::Relaxed) { dark } else { light }) }
+fn green() -> Color32 { pick(0x00522f, 0x3fa56f) }
+fn ink() -> Color32 { pick(0x1c211d, 0xe4eae6) }
+fn sub() -> Color32 { pick(0x5c665f, 0xa0aba3) }
+fn line() -> Color32 { pick(0xc9cfc8, 0x3b443d) }
+fn side() -> Color32 { pick(0xf0f3ee, 0x1b201c) }
+fn red() -> Color32 { pick(0xb91c1c, 0xd64a4a) }
+fn mint() -> Color32 { pick(0xd6e7dc, 0x244634) }
+fn paper() -> Color32 { pick(0xffffff, 0x262c27) }
+fn hover() -> Color32 { pick(0xe7ece6, 0x313932) }
 const EDGE: f32 = 9.0;
 /// Phần bề rộng dành cho khung máy, không tính cột bên trái
 pub const SHARE_OF: f32 = 0.5;
@@ -55,32 +59,32 @@ icons! {
 fn semi() -> FontFamily { FontFamily::Name("semi".into()) }
 fn text(x: impl Into<String>) -> RichText { RichText::new(x) }
 fn bold(x: impl Into<String>, px: f32) -> RichText { RichText::new(x).family(semi()).size(px) }
-fn soft(x: impl Into<String>) -> RichText { RichText::new(x).color(SOFT) }
-fn mono(x: impl Into<String>) -> RichText { RichText::new(x).monospace().color(SOFT) }
+fn soft(x: impl Into<String>) -> RichText { RichText::new(x).color(sub()) }
+fn mono(x: impl Into<String>) -> RichText { RichText::new(x).monospace().color(sub()) }
 fn img(i: Icon, color: Color32, px: f32) -> Image<'static> { Image::from_bytes(i.0, i.1.as_bytes()).tint(color).fit_to_exact_size(Vec2::splat(px)) }
 fn mid(r: Rect, px: f32) -> Rect { Rect::from_center_size(r.center(), Vec2::splat(px)) }
 fn human(b: u64) -> String { if b >= 1_000_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) } }
 /// Khung w×h lớn nhất nằm giữa vùng này
 fn fit(area: Rect, w: u32, h: u32) -> Rect { let s = vec2(w.max(1) as f32, h.max(1) as f32); Rect::from_center_size(area.center(), s * (area.width() / s.x).min(area.height() / s.y).max(0.0)) }
 fn matches(find: &str, n: u32, d: &Dev) -> bool { format!("{} {1}x{2} {1}×{2} {3} {4}", d.name, d.w, d.h, sys::serial(n), sys::port(n)).to_lowercase().contains(&find.trim().to_lowercase()) }
-fn card(fill: Color32) -> Frame { Frame::new().fill(fill).stroke(Stroke::new(1.0, LINE)).corner_radius(8) }
+fn card(fill: Color32) -> Frame { Frame::new().fill(fill).stroke(Stroke::new(1.0, line())).corner_radius(8) }
 fn named(r: Response, on: bool, name: &str) -> Response { r.widget_info(|| WidgetInfo::labeled(Role::Button, on, name)); r }
-fn chip(ui: &mut Ui, x: &str, on: bool) { Frame::new().fill(if on { MINT } else { c(0xe6e8e4) }).corner_radius(9).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| ui.label(bold(x, 11.0).color(if on { GREEN } else { SOFT }))); }
+fn chip(ui: &mut Ui, x: &str, on: bool) { Frame::new().fill(if on { mint() } else { pick(0xe6e8e4, 0x2e352f) }).corner_radius(9).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| ui.label(bold(x, 11.0).color(if on { green() } else { sub() }))); }
 fn pill(ui: &mut Ui, x: &str, dot: Option<Color32>) {
-    let g = ui.painter().layout_no_wrap(x.into(), FontId::monospace(11.0), INK);
+    let g = ui.painter().layout_no_wrap(x.into(), FontId::monospace(11.0), ink());
     let left = if dot.is_some() { 22.0 } else { 10.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + left + 10.0, 22.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, x));
-    ui.painter().rect(r, 9, WHITE, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    ui.painter().rect(r, 9, paper(), Stroke::new(1.0, line()), StrokeKind::Inside);
     if let Some(d) = dot { ui.painter().circle_filled(pos2(r.left() + 13.0, r.center().y), 3.5, d); }
-    ui.painter().galley(pos2(r.left() + left, r.center().y - g.size().y / 2.0), g, INK);
+    ui.painter().galley(pos2(r.left() + left, r.center().y - g.size().y / 2.0), g, ink());
 }
-fn ring(ui: &Ui, r: &Response, round: u8) { if r.has_focus() { ui.painter().rect_stroke(r.rect, round, Stroke::new(1.0, GREEN), StrokeKind::Inside); } }
+fn ring(ui: &Ui, r: &Response, round: u8) { if r.has_focus() { ui.painter().rect_stroke(r.rect, round, Stroke::new(1.0, green()), StrokeKind::Inside); } }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Normal, Go, Kill, Plain, StopAll }
 fn button(ui: &mut Ui, i: Option<Icon>, x: &str, k: Kind, on: bool) -> bool {
-    let (ink, fill, hover, line) = match k { Kind::Normal => (INK, WHITE, c(0xe7ece6), LINE), Kind::Go => (WHITE, GREEN, c(0x006b3e), GREEN), Kind::Kill => (WHITE, RED, c(0x991616), RED), Kind::Plain => (GREEN, NONE, c(0xe0e7e0), NONE), Kind::StopAll => (RED, NONE, c(0xf5dfdc), NONE) };
+    let (ink, fill, hover, line) = match k { Kind::Normal => (ink(), paper(), hover(), line()), Kind::Go => (Color32::WHITE, green(), pick(0x006b3e, 0x4cbd80), green()), Kind::Kill => (Color32::WHITE, red(), pick(0x991616, 0xb83a3a), red()), Kind::Plain => (green(), NONE, pick(0xe0e7e0, 0x2c342e), NONE), Kind::StopAll => (red(), NONE, pick(0xf5dfdc, 0x3b2725), NONE) };
     ui.scope(|ui| {
         let w = &mut ui.visuals_mut().widgets;
         for (v, f) in [(&mut w.inactive, fill), (&mut w.hovered, hover), (&mut w.active, hover)] { v.weak_bg_fill = f; v.bg_stroke = Stroke::new(1.0, line); }
@@ -92,8 +96,8 @@ fn button(ui: &mut Ui, i: Option<Icon>, x: &str, k: Kind, on: bool) -> bool {
 }
 fn icon_button(ui: &mut Ui, i: Icon, name: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), if on { Sense::click() } else { Sense::hover() });
-    ui.painter().rect(r, 5, if on && resp.hovered() { c(0xe7ece6) } else { WHITE }, Stroke::new(1.0, if resp.has_focus() { GREEN } else { LINE }), StrokeKind::Inside);
-    img(i, if on { INK } else { c(0xa3aaa4) }, 16.0).paint_at(ui, mid(r, 16.0));
+    ui.painter().rect(r, 5, if on && resp.hovered() { hover() } else { paper() }, Stroke::new(1.0, if resp.has_focus() { green() } else { line() }), StrokeKind::Inside);
+    img(i, if on { ink() } else { pick(0xa3aaa4, 0x5f6961) }, 16.0).paint_at(ui, mid(r, 16.0));
     named(resp, on, name)
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -101,15 +105,15 @@ enum Look { Nav, Seg, Tab }
 /// Một lựa chọn trong nhóm: mục bên trái, nút chia đoạn, hay thẻ có gạch dưới
 fn option(ui: &mut Ui, look: Look, i: Option<Icon>, x: &str, on: bool, live: bool) -> Response {
     let font = FontId::new(12.0, if on { semi() } else { FontFamily::Proportional });
-    let ink = if !live { c(0xa3aaa4) } else if on && look != Look::Seg { GREEN } else { INK };
+    let ink = if !live { pick(0xa3aaa4, 0x5f6961) } else if on && look != Look::Seg { green() } else { ink() };
     let g = ui.painter().layout_no_wrap(x.into(), font, ink);
     let (pad, left) = (if look == Look::Tab { 4.0 } else { 9.0 }, if i.is_some() { 22.0 } else { 0.0 });
     let size = if look == Look::Nav { vec2(ui.available_width(), 34.0) } else { vec2(g.size().x + left + 2.0 * pad, 26.0) };
     let (r, resp) = ui.allocate_exact_size(size, if live { Sense::click() } else { Sense::hover() });
-    let fill = match look { Look::Nav if on => c(0xd6e2d9), Look::Seg if on => WHITE, Look::Tab => NONE, _ if live && resp.hovered() => c(0xe3e9e2), _ => NONE };
+    let fill = match look { Look::Nav if on => pick(0xd6e2d9, 0x2a4533), Look::Seg if on => paper(), Look::Tab => NONE, _ if live && resp.hovered() => c(0xe3e9e2), _ => NONE };
     let p = ui.painter();
     p.rect_filled(r, 5, fill);
-    if look == Look::Tab && on { p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, GREEN)); }
+    if look == Look::Tab && on { p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, green())); }
     if let Some(i) = i { img(i, ink, 16.0).paint_at(ui, Rect::from_center_size(pos2(r.left() + pad + 8.0, r.center().y), Vec2::splat(16.0))); }
     p.galley(pos2(r.left() + pad + left, r.center().y - g.size().y / 2.0), g, ink);
     ring(ui, &resp, 5);
@@ -118,13 +122,13 @@ fn option(ui: &mut Ui, look: Look, i: Option<Icon>, x: &str, on: bool, live: boo
 }
 fn bar(ui: &mut Ui, part: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-    ui.painter().rect_filled(r, 2, c(0xdfe4de));
-    ui.painter().rect_filled(r.with_max_x(r.left() + r.width() * part.clamp(0.0, 1.0)), 2, GREEN);
+    ui.painter().rect_filled(r, 2, pick(0xdfe4de, 0x353d36));
+    ui.painter().rect_filled(r.with_max_x(r.left() + r.width() * part.clamp(0.0, 1.0)), 2, green());
 }
 fn pair(ui: &mut Ui, a: impl Into<egui::WidgetText>, b: impl Into<egui::WidgetText>) { ui.horizontal(|ui| { ui.label(a); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(b)); }); }
 fn child(ui: &mut Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug, l: Layout) -> Ui { ui.new_child(UiBuilder::new().id_salt(salt).max_rect(r).layout(l)) }
 
-pub fn style(ctx: &Context) {
+pub fn style(ctx: &Context, dark: bool) {
     egui_extras::install_image_loaders(ctx);
     let mut f = FontDefinitions::default();
     #[cfg(windows)]
@@ -138,7 +142,12 @@ pub fn style(ctx: &Context) {
         if let Ok(b) = fs::read(dir.join(file)) { f.font_data.insert(file.into(), Arc::new(FontData::from_owned(b))); f.families.get_mut(&to).unwrap().insert(0, file.into()); }
     }
     ctx.set_fonts(f);
-    ctx.set_theme(egui::Theme::Light);
+    theme(ctx, dark);
+}
+/// Màu và kiểu theo chế độ sáng hay tối
+pub fn theme(ctx: &Context, dark: bool) {
+    DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
         for (k, px, fam) in [(TextStyle::Body, 12.0, FontFamily::Proportional), (TextStyle::Button, 12.0, FontFamily::Proportional), (TextStyle::Small, 11.0, FontFamily::Proportional), (TextStyle::Monospace, 11.0, FontFamily::Monospace)] { s.text_styles.insert(k, FontId::new(px, fam)); }
         s.spacing.item_spacing = vec2(8.0, 6.0);
@@ -146,12 +155,12 @@ pub fn style(ctx: &Context) {
         s.spacing.interact_size.y = 20.0;
         s.interaction.selectable_labels = false;
         let v = &mut s.visuals;
-        (v.panel_fill, v.window_fill, v.extreme_bg_color, v.window_stroke) = (WHITE, WHITE, WHITE, Stroke::new(1.0, LINE));
-        (v.selection.bg_fill, v.selection.stroke) = (c(0xb9d8c6), Stroke::new(1.0, GREEN));
+        (v.panel_fill, v.window_fill, v.extreme_bg_color, v.window_stroke) = (paper(), paper(), paper(), Stroke::new(1.0, line()));
+        (v.selection.bg_fill, v.selection.stroke) = (pick(0xb9d8c6, 0x2e5240), Stroke::new(1.0, green()));
         let w = &mut v.widgets;
-        for (x, fill, line) in [(&mut w.noninteractive, WHITE, LINE), (&mut w.inactive, WHITE, LINE), (&mut w.hovered, c(0xe7ece6), LINE), (&mut w.active, c(0xe7ece6), GREEN), (&mut w.open, WHITE, GREEN)] {
+        for (x, fill, line) in [(&mut w.noninteractive, paper(), line()), (&mut w.inactive, paper(), line()), (&mut w.hovered, hover(), line()), (&mut w.active, hover(), green()), (&mut w.open, paper(), green())] {
             (x.bg_fill, x.weak_bg_fill, x.bg_stroke, x.expansion, x.corner_radius) = (fill, fill, Stroke::new(1.0, line), 0.0, CornerRadius::same(5));
-            x.fg_stroke.color = INK;
+            x.fg_stroke.color = ink();
         }
     });
 }
@@ -168,16 +177,16 @@ impl Studio {
         let full = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
         let mut screen = None; // chỗ của màn hình máy trong cửa sổ
         let (mut logs, plain) = (false, Frame::new());
-        Panel::top("head").exact_size(38.0).show_separator_line(false).frame(plain.fill(SIDE)).show(ui, |ui| self.head(ui, full));
-        let right = plain.fill(WHITE).inner_margin(Margin { left: 14, right: 12, top: 12, bottom: 12 });
+        Panel::top("head").exact_size(38.0).show_separator_line(false).frame(plain.fill(side())).show(ui, |ui| self.head(ui, full));
+        let right = plain.fill(paper()).inner_margin(Margin { left: 14, right: 12, top: 12, bottom: 12 });
         if self.conf.hide {
             CentralPanel::default().frame(right.inner_margin(8)).show(ui, |ui| self.right(ui, &mut screen, &mut logs));
         } else {
-            Panel::left("side").exact_size(172.0).resizable(false).frame(plain.fill(SIDE).inner_margin(10)).show(ui, |ui| self.side(ui));
+            Panel::left("side").exact_size(172.0).resizable(false).frame(plain.fill(side()).inner_margin(10)).show(ui, |ui| self.side(ui));
             let room = all.width() - 172.0;
             let w = (room * self.conf.share).clamp(390.0, room - 480.0);
             Panel::right("right").exact_size(w).resizable(false).frame(right).show(ui, |ui| self.right(ui, &mut screen, &mut logs));
-            CentralPanel::default().frame(plain.fill(WHITE).inner_margin(16)).show(ui, |ui| match self.page {
+            CentralPanel::default().frame(plain.fill(paper()).inner_margin(16)).show(ui, |ui| match self.page {
                 Page::Devices => self.devices(ui),
                 Page::Adb => {
                     ui.horizontal(|ui| {
@@ -192,7 +201,7 @@ impl Studio {
             // Kéo mép trái của khung máy để đổi bề rộng, bấm đúp để về mặc định
             let x = all.right() - w;
             let r = ui.interact(Rect::from_x_y_ranges(x - 5.0..=x + 5.0, all.top() + 38.0..=all.bottom() - 5.0), egui::Id::unique("split"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-            if r.hovered() || r.dragged() { ui.painter().vline(x, r.rect.y_range(), Stroke::new(3.0, GREEN)); }
+            if r.hovered() || r.dragged() { ui.painter().vline(x, r.rect.y_range(), Stroke::new(3.0, green())); }
             if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) { self.conf.share = (all.right() - p.x).clamp(390.0, room - 480.0) / room; ctx.request_repaint(); }
             if r.double_clicked() { self.conf.share = SHARE_OF; }
             if r.drag_stopped() || r.double_clicked() { self.save(); }
@@ -208,7 +217,7 @@ impl Studio {
     }
     /// Cửa sổ không có khung của Windows, nên mép của nó do ở đây lo
     fn edges(&self, ui: &Ui, r: Rect) {
-        ui.painter().rect_stroke(r, 0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        ui.painter().rect_stroke(r, 0, Stroke::new(1.0, line()), StrokeKind::Inside);
         let ctx = ui.ctx();
         let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
         let (n, s, w, e) = (p.y < r.top() + 5.0, p.y > r.bottom() - 5.0, p.x < r.left() + 5.0, p.x > r.right() - 5.0);
@@ -224,32 +233,33 @@ impl Studio {
         let ctx = ui.ctx().clone();
         let (r, drag) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if drag.double_clicked() { ctx.send_viewport_cmd(ViewportCommand::Maximized(!full)); } else if drag.drag_started() { ctx.send_viewport_cmd(ViewportCommand::StartDrag); }
-        ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, LINE));
+        ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, line()));
         let mut u = child(ui, r.with_min_x(12.0), "l", Layout::left_to_right(Align::Center));
         if cfg!(target_os = "macos") { u.add_space(70.0); } // chỗ cho ba nút đỏ vàng xanh của macOS
         let (l, _) = u.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        u.painter().rect_filled(l, 4, GREEN);
-        img(DROID, WHITE, 14.0).paint_at(&u, mid(l, 14.0));
+        u.painter().rect_filled(l, 4, green());
+        img(DROID, paper(), 14.0).paint_at(&u, mid(l, 14.0));
         u.label(bold(TITLE, 12.0));
         if button(&mut u, Some(DEVICES), if self.conf.hide { "Hiện danh sách máy" } else { "Ẩn danh sách máy" }, Kind::Normal, true) { self.hide(); }
         pill(&mut u, &format!("{} v0.11.5 · {}", sys::ENGINE, if cfg!(windows) { "Windows x64" } else { "macOS" }), None);
+        if let Some((tag, _)) = self.news.clone() { if !self.updating && button(&mut u, None, &format!("Cập nhật {tag}"), Kind::Go, true) { self.update(); } }
         if self.toast.1.elapsed() < Duration::from_secs(7) { u.add_space(12.0); u.label(bold(&self.toast.0, 12.0)); }
         let mut u = child(ui, r, "r", Layout::right_to_left(Align::Center));
         u.spacing_mut().item_spacing.x = 0.0;
         for (i, name) in ["Đóng", if full { "Thu lại" } else { "Phóng to" }, "Thu nhỏ"].into_iter().enumerate().take(if cfg!(windows) { 3 } else { 0 }) {
             let (b, resp) = u.allocate_exact_size(vec2(44.0, 37.0), Sense::click());
             let resp = named(resp, true, name);
-            if resp.hovered() { u.painter().rect_filled(b, 0, if i == 0 { RED } else { c(0xdde3dc) }); }
-            let (o, s) = (mid(b, 10.0), Stroke::new(1.0, if i == 0 && resp.hovered() { WHITE } else { INK }));
+            if resp.hovered() { u.painter().rect_filled(b, 0, if i == 0 { red() } else { hover() }); }
+            let (o, s) = (mid(b, 10.0), Stroke::new(1.0, if i == 0 && resp.hovered() { Color32::WHITE } else { ink() }));
             match i { 0 => { u.painter().line_segment([o.left_top(), o.right_bottom()], s); u.painter().line_segment([o.right_top(), o.left_bottom()], s); } 1 => { u.painter().rect_stroke(o, 0, s, StrokeKind::Inside); } _ => { u.painter().hline(o.x_range(), o.center().y, s); } }
             if resp.clicked() { ctx.send_viewport_cmd(match i { 0 => ViewportCommand::Close, 1 => ViewportCommand::Maximized(!full), _ => ViewportCommand::Minimized(true) }); }
         }
         u.add_space(8.0);
         let ok = self.vitals.adb.is_some();
-        pill(&mut u, if ok { "ADB Server: 127.0.0.1:5037" } else { "ADB Server: chưa chạy" }, Some(if ok { c(0x15803d) } else { RED }));
+        pill(&mut u, if ok { "ADB Server: 127.0.0.1:5037" } else { "ADB Server: chưa chạy" }, Some(if ok { pick(0x15803d, 0x4ade80) } else { red() }));
     }
     fn side(&mut self, ui: &mut Ui) {
-        Panel::bottom("res").resizable(false).show_separator_line(false).frame(card(WHITE).inner_margin(10)).show(ui, |ui| {
+        Panel::bottom("res").resizable(false).show_separator_line(false).frame(card(paper()).inner_margin(10)).show(ui, |ui| {
             let (v, gb) = (&self.vitals, |b: u64| b as f64 / (1u64 << 30) as f64);
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.label("Tài nguyên máy tính");
@@ -278,26 +288,26 @@ impl Studio {
             ui.add_space(4.0);
             let ports: Vec<_> = on.iter().filter(|n| self.vitals.adb.as_ref().is_some_and(|a| a.contains(&format!("{}\tdevice", sys::serial(**n))))).map(|n| sys::port(*n)).collect();
             let cards = [
-                ("Đang chạy", PLAY, GREEN, format!("{} / {}", on.len(), self.conf.devices.len()), format!("RAM {}", human(on.iter().filter_map(|n| self.vitals.each.get(n)).sum()))),
+                ("Đang chạy", PLAY, green(), format!("{} / {}", on.len(), self.conf.devices.len()), format!("RAM {}", human(on.iter().filter_map(|n| self.vitals.each.get(n)).sum()))),
                 ("Kết nối ADB", USB, c(0x1d6fd1), format!("{} thiết bị", ports.len()), match ports[..] { [] => "Chưa có máy nào".into(), [p] => format!("Cổng {p}"), [a, .., b] => format!("Cổng {a} – {b}") }),
             ];
-            ui.columns(2, |cs| for (ui, (name, i, ink, big, small)) in cs.iter_mut().zip(cards) { card(WHITE).inner_margin(12).show(ui, |ui| {
+            ui.columns(2, |cs| for (ui, (name, i, ink, big, small)) in cs.iter_mut().zip(cards) { card(paper()).inner_margin(12).show(ui, |ui| {
                 ui.horizontal(|ui| { ui.label(name); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(img(i, ink, 18.0))); });
                 ui.label(bold(big, 19.0));
                 ui.label(soft(small));
             }); });
             ui.add_space(6.0);
-            card(SIDE).inner_margin(3).show(ui, |ui| ui.horizontal(|ui| {
+            card(side()).inner_margin(3).show(ui, |ui| ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let all = self.conf.devices.len();
                 for (f, x) in [(Filter::All, format!("Tất cả ({all})")), (Filter::On, format!("Đang chạy ({})", on.len())), (Filter::Off, format!("Đã dừng ({})", all - on.len()))] { if option(ui, Look::Seg, None, &x, self.filter == f, true).clicked() { self.filter = f; } }
             }));
             ui.add_space(2.0);
-            ui.add(TextEdit::singleline(&mut self.find).hint_text("Tìm theo tên, kích thước, cổng ADB…").prefix(img(SEARCH, SOFT, 14.0)).margin(Margin::symmetric(8, 6)).desired_width(270.0));
+            ui.add(TextEdit::singleline(&mut self.find).hint_text("Tìm theo tên, kích thước, cổng ADB…").prefix(img(SEARCH, sub(), 14.0)).margin(Margin::symmetric(8, 6)).desired_width(270.0));
             ui.add_space(6.0);
-            card(WHITE).inner_margin(1).show(ui, |ui| {
+            card(paper()).inner_margin(1).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new().fill(SIDE).corner_radius(CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }).inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| ui.horizontal(|ui| {
+                Frame::new().fill(side()).corner_radius(CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }).inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| ui.horizontal(|ui| {
                     ui.set_min_height(28.0);
                     ui.label(bold(format!("THIẾT BỊ ĐÃ TẠO ({})", self.conf.devices.len()), 12.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -317,12 +327,12 @@ impl Studio {
         let resp = named(resp, true, &d.name).on_hover_cursor(CursorIcon::PointingHand);
         if resp.clicked() { self.pick(n); }
         let (p, st, free) = (ui.painter(), self.state(n), !self.busy.contains(&n));
-        p.hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
-        if n == self.chosen { p.rect_filled(r.with_min_y(r.top() + 1.0), 0, SIDE); p.rect_filled(r.with_max_x(r.left() + 3.0), 0, GREEN); }
+        p.hline(r.x_range(), r.top(), Stroke::new(1.0, line()));
+        if n == self.chosen { p.rect_filled(r.with_min_y(r.top() + 1.0), 0, side()); p.rect_filled(r.with_max_x(r.left() + 3.0), 0, green()); }
         ring(ui, &resp, 0);
         let pic = Rect::from_center_size(pos2(r.left() + 29.0, r.center().y), Vec2::splat(34.0));
-        p.rect_filled(pic, 6, MINT);
-        img(if d.w.min(d.h) * 160 / d.dpi >= 600 { TABLET } else { PHONE }, GREEN, 20.0).paint_at(ui, mid(pic, 20.0));
+        p.rect_filled(pic, 6, mint());
+        img(if d.w.min(d.h) * 160 / d.dpi >= 600 { TABLET } else { PHONE }, green(), 20.0).paint_at(ui, mid(pic, 20.0));
         let mut u = child(ui, r.shrink2(vec2(12.0, 0.0)), (n, "do"), Layout::right_to_left(Align::Center));
         u.spacing_mut().item_spacing.x = 5.0;
         if st == State::On || st == State::Opening {
@@ -365,6 +375,12 @@ impl Studio {
                 if r.lost_focus() { if adb { self.set_adb() } else { self.set_shots() } }
             });
         }
+        if ui.checkbox(&mut self.conf.dark, "Chế độ tối").changed() { theme(ui.ctx(), self.conf.dark); self.save(); }
+        ui.label(bold(&format!("Phiên bản {}", env!("CARGO_PKG_VERSION")), 12.0));
+        ui.horizontal(|ui| {
+            if let (Some((tag, _)), false) = (self.news.clone(), self.updating) { if button(ui, None, &format!("Cập nhật lên {tag}"), Kind::Go, true) { self.update(); } }
+            else if button(ui, None, "Kiểm tra bản mới", Kind::Normal, !self.updating) { self.check_update(true); }
+        });
         ui.label(bold("Cho AI điều khiển máy", 12.0));
         ui.label("Thêm lệnh droiddesk vào PATH và cài hướng dẫn cho Claude Code, Codex và các AI khác.");
         if button(ui, None, "Cài CLI", Kind::Normal, true) { self.setup_cli(); }
@@ -411,7 +427,7 @@ impl Studio {
         ui.label("Gập");
         let mut v = self.hinge.unwrap_or(180);
         ui.spacing_mut().slider_width = 120.0;
-        ui.visuals_mut().widgets.inactive.bg_fill = c(0xc9d0c8); // rãnh phải thấy được trên nền sáng
+        ui.visuals_mut().widgets.inactive.bg_fill = pick(0xc9d0c8, 0x46504a); // rãnh phải thấy được trên nền sáng
         if ui.add_enabled(self.hinge.is_some(), egui::Slider::new(&mut v, 0..=180).show_value(false).trailing_fill(true)).changed() { self.fold(v); }
         if self.hinge.is_some() { ui.label(format!("{v}° {}", match v { 0..45 => "Đóng", 45..150 => "Gập nửa", _ => "Mở" })); }
     }
@@ -435,19 +451,19 @@ impl Studio {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 self.wide(ui);
                 chip(ui, if on { "● Live" } else { "● Tắt" }, on);
-                ui.label(if !hint.is_empty() { text(hint).color(GREEN) } else if d.as_ref().and_then(crate::cover).is_some() && !self.logs { text("") } else { mono(sys::serial(n)) }); // thanh gập cần chỗ này
+                ui.label(if !hint.is_empty() { text(hint).color(green()) } else if d.as_ref().and_then(crate::cover).is_some() && !self.logs { text("") } else { mono(sys::serial(n)) }); // thanh gập cần chỗ này
                 res = Some(ui.available_rect_before_wrap());
             });
         }); } else {
         ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             chip(ui, if on { "● Live" } else { "● Tắt" }, on);
-            ui.label(if !hint.is_empty() { text(hint).color(GREEN) } else { mono(d.as_ref().map_or(String::new(), |d| format!("{} · {} dpi", sys::serial(n), d.dpi))) });
+            ui.label(if !hint.is_empty() { text(hint).color(green()) } else { mono(d.as_ref().map_or(String::new(), |d| format!("{} · {} dpi", sys::serial(n), d.dpi))) });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(bold(d.as_ref().map_or("Chưa có máy", |d| &d.name), 15.0)).truncate()));
         }));
         ui.horizontal(|ui| { self.tabs(ui); res = Some(ui.available_rect_before_wrap()); });
         }
         if self.logs { *logs = true; return self.logcat(ui); }
-        if !self.conf.hide { card(SIDE).inner_margin(Margin { left: 10, right: 5, top: 4, bottom: 4 }).show(ui, |ui| { let mut low = false; ui.horizontal(|ui| {
+        if !self.conf.hide { card(side()).inner_margin(Margin { left: 10, right: 5, top: 4, bottom: 4 }).show(ui, |ui| { let mut low = false; ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             self.rates(ui, on);
             low = ui.available_width() < 290.0; // không đủ chỗ: thanh gập xuống hàng dưới
@@ -455,7 +471,7 @@ impl Studio {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.wide(ui));
         }); if low { ui.horizontal(|ui| self.hinge(ui)); } }); }
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_height()), Sense::hover());
-        ui.painter().rect(all, 8, SIDE, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        ui.painter().rect(all, 8, side(), Stroke::new(1.0, line()), StrokeKind::Inside);
         const RAIL: [(Icon, &str); 11] = [(POWER, "Bật hoặc tắt máy đang chọn"), (BACK, "Back"), (HOME, "Home"), (LOUDER, "Tăng âm lượng"), (QUIETER, "Giảm âm lượng"), (TURN, "Xoay màn hình"), (NET, "Bật hoặc tắt mạng của máy"), (CAMERA, "Chụp màn hình"), (IMAGES, "Mở thư mục ảnh chụp"), (APK, "Cài APK"), (SHARE, "Thư mục chia sẻ")];
         let high = RAIL.len() as f32 * 34.0 - 6.0;
         let mut u = child(ui, Rect::from_min_size(pos2(all.right() - 35.0, all.center().y - high / 2.0), vec2(28.0, high)), "rail", Layout::top_down(Align::Min));
@@ -469,12 +485,12 @@ impl Studio {
             let (w, h) = if s.w > 0 && s.h > 0 { (s.w, s.h) } else { (d.w, d.h) };
             let r = fit(Rect::from_min_max(all.min + Vec2::splat(5.0 + EDGE), pos2(all.right() - 43.0 - EDGE, all.bottom() - 5.0 - EDGE)), w, h);
             ui.painter().rect_filled(r.expand(EDGE), 14, c(0x2a302c));
-            if self.state(n) != State::On { ui.painter().rect_filled(r, 0, c(0xe9ede8)); }
+            if self.state(n) != State::On { ui.painter().rect_filled(r, 0, pick(0xe9ede8, 0x1b1f1c)); }
             match self.state(n) {
-                State::On => { *screen = Some(r); #[cfg(not(windows))] self.mirror(ui, n, r); if let Some(q) = res { ui.painter().text(q.right_center(), Align2::RIGHT_CENTER, format!("{w}×{h}  ·  {:.0}%", 100.0 * r.width() * ui.ctx().pixels_per_point() / w as f32), FontId::monospace(11.0), SOFT); } }
+                State::On => { *screen = Some(r); #[cfg(not(windows))] self.mirror(ui, n, r); if let Some(q) = res { ui.painter().text(q.right_center(), Align2::RIGHT_CENTER, format!("{w}×{h}  ·  {:.0}%", 100.0 * r.width() * ui.ctx().pixels_per_point() / w as f32), FontId::monospace(11.0), sub()); } }
                 st => {
                     let at: Pos2 = r.center() - vec2(0.0, if st == State::Off { 28.0 } else { 0.0 });
-                    ui.painter().text(at, Align2::CENTER_CENTER, match st { State::Opening => "Đang khởi động…", State::Closing => "Đang tắt…", _ => "Máy đang tắt" }, FontId::proportional(12.0), SOFT);
+                    ui.painter().text(at, Align2::CENTER_CENTER, match st { State::Opening => "Đang khởi động…", State::Closing => "Đang tắt…", _ => "Máy đang tắt" }, FontId::proportional(12.0), sub());
                     let mut u = child(ui, Rect::from_center_size(r.center() + vec2(0.0, 6.0), vec2(r.width(), 28.0)), "go", Layout::top_down(Align::Center));
                     if st == State::Off && button(&mut u, None, "Khởi chạy", Kind::Go, !self.busy.contains(&n)) { self.start(n); }
                 }
@@ -486,8 +502,8 @@ impl Studio {
     fn mirror(&mut self, ui: &mut Ui, n: u32, r: Rect) {
         self.grab(n);
         match &self.view {
-            Some((m, t)) if *m == n => { ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), WHITE); }
-            _ => { ui.painter().text(r.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), SOFT); }
+            Some((m, t)) if *m == n => { ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+            _ => { ui.painter().text(r.center(), Align2::CENTER_CENTER, "Đang lấy hình…", FontId::proportional(12.0), sub()); }
         }
         let mut u = child(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 24.0), vec2(r.width(), 28.0)), "web", Layout::top_down(Align::Center));
         if button(&mut u, None, "Mở trong trình duyệt", Kind::Normal, true) {
@@ -497,7 +513,7 @@ impl Studio {
     fn modal(&mut self, ctx: &Context) {
         let Some(mut ask) = self.ask.take() else { return };
         let mut done = None; // Some(true): làm, Some(false): thôi
-        let r = Modal::new(egui::Id::unique("ask")).frame(card(WHITE).inner_margin(18)).show(ctx, |ui| {
+        let r = Modal::new(egui::Id::unique("ask")).frame(card(paper()).inner_margin(18)).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             let (yes, kind, ok) = match &mut ask {
